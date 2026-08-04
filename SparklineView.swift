@@ -1,6 +1,13 @@
-// SparklineView.swift
-// Minimal rolling-history mini chart (no axes/labels) shown under CPU and
-// Memory in the dropdown panel.
+//
+//  SparklineView.swift
+//  SysVitals
+//
+//  Copyright © 2026 Adeleke Joshua A.
+//  Licensed under the MIT License. See LICENSE in the project root for details.
+//
+//  Minimal rolling-history mini chart (no axes/labels) shown under CPU and
+//  Memory in the dropdown panel.
+//
 
 import SwiftUI
 import Charts

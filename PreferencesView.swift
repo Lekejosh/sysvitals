@@ -1,6 +1,13 @@
-// PreferencesView.swift
-// SwiftUI settings window content, hosted by the app's `Settings` scene and
-// opened from the gear icon in the dropdown panel (see AppDelegate.openPreferences).
+//
+//  PreferencesView.swift
+//  SysVitals
+//
+//  Copyright © 2026 Adeleke Joshua A.
+//  Licensed under the MIT License. See LICENSE in the project root for details.
+//
+//  SwiftUI settings window content, hosted by the app's `Settings` scene and
+//  opened from the gear icon in the dropdown panel (see AppDelegate.openPreferences).
+//
 
 import SwiftUI
 

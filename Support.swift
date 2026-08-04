@@ -1,7 +1,14 @@
-// Support.swift
-// Small, pure, framework-free helpers shared across the app. Kept separate
-// from SystemMonitor so they're trivially unit-testable without touching
-// any syscalls, UserDefaults, or SwiftUI state.
+//
+//  Support.swift
+//  SysVitals
+//
+//  Copyright © 2026 Adeleke Joshua A.
+//  Licensed under the MIT License. See LICENSE in the project root for details.
+//
+//  Small, pure, framework-free helpers shared across the app. Kept separate
+//  from SystemMonitor so they're trivially unit-testable without touching
+//  any syscalls, UserDefaults, or SwiftUI state.
+//
 
 import Foundation
 

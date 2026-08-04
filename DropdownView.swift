@@ -1,7 +1,14 @@
-// DropdownView.swift
-// SwiftUI popover panel — CPU, Memory, Disk, Temperature, live speeds,
-// cumulative data usage per-interface with a reset button.
-// Theme: follows the user's System Settings → General → Accent Color automatically.
+//
+//  DropdownView.swift
+//  SysVitals
+//
+//  Copyright © 2026 Adeleke Joshua A.
+//  Licensed under the MIT License. See LICENSE in the project root for details.
+//
+//  SwiftUI popover panel — CPU, Memory, Disk, Temperature, live speeds,
+//  cumulative data usage per-interface with a reset button.
+//  Theme: follows the user's System Settings → General → Accent Color automatically.
+//
 
 import SwiftUI
 
@@ -79,7 +86,7 @@ struct DropdownView: View {
 }
 
 // MARK: - Header
-// Uses the logo.png asset and Color.accentColor which follows
+// Uses the icon/SysVitalsTemplate.svg mark and Color.accentColor which follows
 // System Settings → General → Accent Color automatically.
 
 private struct HeaderView: View {
@@ -100,15 +107,16 @@ private struct HeaderView: View {
                     )
                     .frame(width: 36, height: 36)
 
-                if let logo = NSImage(named: "logo") {
-                    Image(nsImage: logo)
+                if let url = Bundle.main.url(forResource: "SysVitalsTemplate", withExtension: "svg"),
+                   let mark = NSImage(contentsOf: url) {
+                    Image(nsImage: mark)
                         .resizable()
                         .renderingMode(.template)
                         .scaledToFit()
                         .foregroundColor(.white)
-                        .frame(width: 20, height: 20)
+                        .frame(width: 22, height: 16)
                 } else {
-                    // Fallback SF Symbol if logo asset not found
+                    // Fallback SF Symbol if the mark asset isn't found
                     Image(systemName: "waveform.path.ecg")
                         .font(.system(size: 16, weight: .semibold))
                         .foregroundColor(.white)

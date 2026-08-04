@@ -1,11 +1,18 @@
-// SystemMonitor.swift
-// Polls CPU, Memory, Disk, Network, and Temperature every 2 seconds.
-// Cumulative network data (per-interface) is persisted in UserDefaults and
-// survives app restarts until the user explicitly resets it.
 //
-// Frameworks required in Xcode target:
-//   • IOKit.framework          (SMC temperature)
-//   • SystemConfiguration.framework  (friendly interface names)
+//  SystemMonitor.swift
+//  SysVitals
+//
+//  Copyright © 2026 Adeleke Joshua A.
+//  Licensed under the MIT License. See LICENSE in the project root for details.
+//
+//  Polls CPU, Memory, Disk, Network, and Temperature on a configurable interval
+//  (see Preferences.refreshInterval, 2s by default). Cumulative network data
+//  (per-interface and per-SSID) is persisted in UserDefaults and survives app
+//  restarts until the user explicitly resets it.
+//
+//  Required frameworks are declared once, in Package.swift's linkerSettings —
+//  not repeated here to avoid the two drifting out of sync.
+//
 
 import Foundation
 import Darwin

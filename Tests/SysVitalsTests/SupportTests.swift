@@ -1,3 +1,14 @@
+//
+//  SupportTests.swift
+//  SysVitalsTests
+//
+//  Copyright © 2026 Adeleke Joshua A.
+//  Licensed under the MIT License. See LICENSE in the project root for details.
+//
+//  Covers the pure helpers in Support.swift: temperature conversion and the
+//  capped-history array used for the sparklines.
+//
+
 import XCTest
 @testable import SysVitals
 

@@ -1,3 +1,15 @@
+//
+//  SystemMonitorTests.swift
+//  SysVitalsTests
+//
+//  Copyright © 2026 Adeleke Joshua A.
+//  Licensed under the MIT License. See LICENSE in the project root for details.
+//
+//  Covers the pure logic factored out of SystemMonitor's live-syscall paths:
+//  byte/speed formatting, the CPU delta math, and SMC temperature decoding —
+//  none of which need real hardware to verify.
+//
+
 import XCTest
 @testable import SysVitals
 

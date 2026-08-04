@@ -1,4 +1,16 @@
 // swift-tools-version: 5.9
+//
+//  Package.swift
+//  SysVitals
+//
+//  Copyright © 2026 Adeleke Joshua A.
+//  Licensed under the MIT License. See LICENSE in the project root for details.
+//
+//  Frameworks are linked here, once — see the comments below for what each
+//  one is needed for. This is the single source of truth for that; other
+//  files intentionally don't repeat it.
+//
+
 import PackageDescription
 
 let package = Package(
@@ -9,12 +21,12 @@ let package = Package(
             name: "SysVitals",
             path: "Sources/SysVitals",
             linkerSettings: [
-                .linkedFramework("IOKit"),
-                .linkedFramework("SystemConfiguration"),
-                .linkedFramework("CoreWLAN"),        // SSID lookup
-                .linkedFramework("CoreLocation"),    // authorization gate for SSID lookup
+                .linkedFramework("IOKit"),             // SMC temperature reads
+                .linkedFramework("SystemConfiguration"), // friendly network interface names
+                .linkedFramework("CoreWLAN"),          // current Wi-Fi SSID lookup
+                .linkedFramework("CoreLocation"),      // authorization gate for SSID lookup
                 .linkedFramework("UserNotifications"), // threshold alerts
-                .linkedFramework("Charts"),          // sparkline history views
+                .linkedFramework("Charts"),            // sparkline history views
             ]
         ),
         .testTarget(

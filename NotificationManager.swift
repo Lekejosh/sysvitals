@@ -1,8 +1,15 @@
-// NotificationManager.swift
-// Watches CPU / memory / disk usage against user-set thresholds and posts a
-// local notification the moment each one is crossed. Uses ThresholdWatcher
-// (pure hysteresis state machine) so a metric sitting above its threshold
-// only fires once per crossing, not once per 2s poll.
+//
+//  NotificationManager.swift
+//  SysVitals
+//
+//  Copyright © 2026 Adeleke Joshua A.
+//  Licensed under the MIT License. See LICENSE in the project root for details.
+//
+//  Watches CPU / memory / disk usage against user-set thresholds and posts a
+//  local notification the moment each one is crossed. Uses ThresholdWatcher
+//  (pure hysteresis state machine) so a metric sitting above its threshold
+//  only fires once per crossing, not once per 2s poll.
+//
 
 import Foundation
 import Combine

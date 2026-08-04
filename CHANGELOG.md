@@ -9,6 +9,10 @@ Versioning follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+---
+
+## [1.1.0] — 2026-08-04
+
 ### Added
 - **Preferences window** (gear icon in the panel) — refresh interval (1–10s), °C/°F unit,
   per-metric menu bar visibility, and threshold alert toggles/values, persisted via `UserDefaults`
@@ -19,12 +23,24 @@ Versioning follows [Semantic Versioning](https://semver.org/).
   not once per poll
 - Unit test target (`SysVitalsTests`) covering byte/speed formatting, CPU delta math, SMC
   temperature decoding, threshold-crossing logic, and preferences persistence
+- Redesigned app icon and menu bar mark (`icon/` — see `icon/README.md` for the design
+  rationale): a vitals-trace glyph replaces the old stock microchip/heartbeat `logo.png`,
+  with a dedicated small-size reduced mark so the menu bar icon and header badge stay legible
+- GitHub Actions CI (`swift build` + `swift test` on every push/PR), issue and PR templates
+
+### Changed
+- README trimmed to focus on install/use; contributor-facing detail (project structure,
+  architecture notes) now lives only in `CONTRIBUTING.md` to avoid the two drifting apart
 
 ### Fixed
 - `currentSSID` no longer stays `nil` until Wi-Fi traffic has accumulated since the last reset —
   it now always reflects the live connection
+- Location Services authorization was never requested, so `CWInterface.ssid()` always returned
+  `nil` and per-network Wi-Fi data usage never appeared — now requested once at launch
 - `build.sh` now builds for the host's actual architecture (`uname -m`) instead of hardcoding
   `arm64`, so Intel Macs get a working build
+- `build.sh` launched two processes on every run (LaunchAgent `RunAtLoad` plus a redundant
+  `open` call); removed the redundant call and added `LSMultipleInstancesProhibited`
 
 ---
 

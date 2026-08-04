@@ -1,3 +1,14 @@
+//
+//  PreferencesTests.swift
+//  SysVitalsTests
+//
+//  Copyright © 2026 Adeleke Joshua A.
+//  Licensed under the MIT License. See LICENSE in the project root for details.
+//
+//  Covers Preferences' UserDefaults load/persist round-trip, using an isolated
+//  suite per test so nothing touches the real user defaults domain.
+//
+
 import XCTest
 @testable import SysVitals
 

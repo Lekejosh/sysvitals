@@ -1,7 +1,14 @@
-// Preferences.swift
-// User-configurable settings, persisted in UserDefaults. Single shared
-// instance so SystemMonitor (data engine), the menu bar title builder, and
-// the SwiftUI settings window all observe the same state.
+//
+//  Preferences.swift
+//  SysVitals
+//
+//  Copyright © 2026 Adeleke Joshua A.
+//  Licensed under the MIT License. See LICENSE in the project root for details.
+//
+//  User-configurable settings, persisted in UserDefaults. Single shared
+//  instance so SystemMonitor (data engine), the menu bar title builder, and
+//  the SwiftUI settings window all observe the same state.
+//
 
 import Foundation
 import Combine

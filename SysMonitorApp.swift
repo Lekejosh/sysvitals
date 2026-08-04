@@ -1,22 +1,19 @@
-// SysMonitorApp.swift
-// @main entry point — NSStatusItem + NSPopover driven by AppDelegate.
 //
-// ─────────────────────────────────────────────────────────────────────────────
-// Info.plist  (required — add to your target's Info tab in Xcode):
+//  SysMonitorApp.swift
+//  SysVitals
 //
-//   Key   : Application is agent (UIElement)   /  LSUIElement
-//   Type  : Boolean
-//   Value : YES
+//  Copyright © 2026 Adeleke Joshua A.
+//  Licensed under the MIT License. See LICENSE in the project root for details.
 //
-// This hides the Dock icon and app-switcher entry.
-// NSApp.setActivationPolicy(.accessory) below is a runtime safety net in case
-// the plist key is not yet set during development.
-// ─────────────────────────────────────────────────────────────────────────────
+//  @main entry point — NSStatusItem + NSPopover driven by AppDelegate.
 //
-// Menu bar shows live metrics using system accent color:
-//   [logo] CPU:12%  RAM:45%  ↓9KB/s ↑2KB/s
+//  No Dock icon or app-switcher entry: `LSUIElement = YES` in Info.plist hides
+//  both, and NSApp.setActivationPolicy(.accessory) below is a runtime safety
+//  net in case the plist key is ever missing.
 //
-// Clicking the item toggles the popover panel.
+//  Menu bar shows live metrics using the system accent color, e.g.
+//  "[mark] CPU:12%  RAM:45%  ↓9KB/s ↑2KB/s" — clicking it toggles the popover panel.
+//
 
 import SwiftUI
 import AppKit
@@ -72,15 +69,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         guard let btn = statusItem.button else { return }
 
-        // Use logo.png tinted with the system accent color.
-        // Render as template so macOS handles dark/light mode and active state automatically.
-        if let logo = NSImage(named: "logo") {
-            let sized = NSImage(size: NSSize(width: 16, height: 16), flipped: false) { rect in
-                logo.draw(in: rect)
-                return true
-            }
-            sized.isTemplate = true   // lets the system tint it with accent color
-            btn.image = sized
+        // Vitals-trace mark (icon/SysVitalsTemplate.svg), rendered as a template
+        // image so macOS handles dark/light mode and accent-color tinting.
+        if let url = Bundle.main.url(forResource: "SysVitalsTemplate", withExtension: "svg"),
+           let mark = NSImage(contentsOf: url) {
+            mark.size = NSSize(width: 22, height: 16)
+            mark.isTemplate = true
+            btn.image = mark
             btn.imagePosition = .imageLeft
         } else {
             // Fallback SF Symbol

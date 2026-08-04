@@ -1,5 +1,12 @@
 #!/usr/bin/env bash
-# build.sh — Build SysVitals and install it as a native macOS .app
+#
+# build.sh
+# SysVitals
+#
+# Copyright © 2026 Adeleke Joshua A.
+# Licensed under the MIT License. See LICENSE in the project root for details.
+#
+# Build SysVitals and install it as a native macOS .app.
 #
 # Usage:
 #   ./build.sh          — build, install to ~/Applications, register LaunchAgent
@@ -56,8 +63,8 @@ mkdir -p "$APP_BUNDLE/Contents/MacOS"
 mkdir -p "$APP_BUNDLE/Contents/Resources"
 cp "$BINARY"                        "$APP_BUNDLE/Contents/MacOS/$APP_NAME"
 cp "$PROJECT_DIR/Info.plist"        "$APP_BUNDLE/Contents/Info.plist"
-[[ -f "$PROJECT_DIR/AppIcon.icns" ]] && cp "$PROJECT_DIR/AppIcon.icns" "$APP_BUNDLE/Contents/Resources/AppIcon.icns"
-[[ -f "$PROJECT_DIR/logo.png" ]]     && cp "$PROJECT_DIR/logo.png"     "$APP_BUNDLE/Contents/Resources/logo.png"
+[[ -f "$PROJECT_DIR/icon/AppIcon.icns" ]]           && cp "$PROJECT_DIR/icon/AppIcon.icns"           "$APP_BUNDLE/Contents/Resources/AppIcon.icns"
+[[ -f "$PROJECT_DIR/icon/SysVitalsTemplate.svg" ]]  && cp "$PROJECT_DIR/icon/SysVitalsTemplate.svg"  "$APP_BUNDLE/Contents/Resources/SysVitalsTemplate.svg"
 chmod +x "$APP_BUNDLE/Contents/MacOS/$APP_NAME"
 ok "Bundle assembled -> $APP_BUNDLE"
 
