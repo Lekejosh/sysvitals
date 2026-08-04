@@ -62,14 +62,24 @@ Clicking it opens a clean dropdown panel:
 | Requirement | Version |
 |---|---|
 | macOS | **14.0 Sonoma or later** |
-| Xcode Command Line Tools | **15 or later** |
 | Architecture | Apple Silicon (arm64) or Intel (x86_64) |
 
-> No third-party dependencies. Uses only Apple frameworks.
+Building from source additionally requires Xcode Command Line Tools 15+. No third-party dependencies either way — Apple frameworks only.
 
 ---
 
 ## Installation
+
+### Option A — Download the app (recommended)
+
+1. Grab the latest `SysVitals-*-macOS.zip` from [Releases](https://github.com/lekejosh/sysvitals/releases), unzip it, and drag `SysVitals.app` to `/Applications`.
+2. **First launch only** — this build is ad-hoc signed (no paid Apple Developer account behind it), so Gatekeeper will refuse to open it as downloaded. Clear the quarantine flag once:
+   ```bash
+   xattr -cr /Applications/SysVitals.app
+   ```
+3. Open the app. It won't auto-start at login this way — see Option B if you want that, or add it yourself in System Settings → General → Login Items.
+
+### Option B — Build from source
 
 ```bash
 xcode-select --install                                   # if not already installed

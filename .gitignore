@@ -40,6 +40,7 @@ Package.resolved
 *.app/
 *.icns
 !AppIcon.icns
+dist/
 
 # ── Secrets ───────────────────────────────────────────────────────────────────
 *.p12

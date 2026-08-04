@@ -9,10 +9,16 @@
 # Build SysVitals and install it as a native macOS .app.
 #
 # Usage:
-#   ./build.sh          — build, install to ~/Applications, register LaunchAgent
-#   ./build.sh --clean  — remove build artefacts, uninstall app and LaunchAgent
+#   ./build.sh           — build, install to ~/Applications, register LaunchAgent
+#   ./build.sh --release — build, sign, and zip a distributable copy into dist/
+#                          (skips installing/relaunching — for GitHub Releases)
+#   ./build.sh --clean   — remove build artefacts, uninstall app and LaunchAgent
 #
 # Requirements: Xcode Command Line Tools (xcode-select --install)
+#
+# Note: --release only ad-hoc signs (no Apple Developer account), so the zip
+# will trigger a Gatekeeper warning for anyone who downloads it — see the
+# "Download prebuilt app" section in README.md for the one-line fix.
 
 set -euo pipefail
 
@@ -44,6 +50,9 @@ if [[ "${1:-}" == "--clean" ]]; then
     exit 0
 fi
 
+PACKAGE_ONLY=false
+[[ "${1:-}" == "--release" ]] && PACKAGE_ONLY=true
+
 HOST_ARCH="$(uname -m)"
 case "$HOST_ARCH" in
     arm64)   BUILD_ARCH="arm64" ;;
@@ -73,6 +82,32 @@ codesign --deep --force --sign - \
     --entitlements "$PROJECT_DIR/SysMonitor.entitlements" \
     "$APP_BUNDLE" 2>/dev/null || codesign --deep --force --sign - "$APP_BUNDLE"
 ok "Signed."
+
+if $PACKAGE_ONLY; then
+    VERSION="$(defaults read "$APP_BUNDLE/Contents/Info" CFBundleShortVersionString 2>/dev/null || echo "unknown")"
+    DIST_DIR="$PROJECT_DIR/dist"
+    ZIP_PATH="$DIST_DIR/$APP_NAME-$VERSION-macOS.zip"
+
+    info "Packaging $APP_NAME v$VERSION for release ..."
+    mkdir -p "$DIST_DIR"
+    rm -f "$ZIP_PATH"
+    # ditto (not `zip`) preserves the code signature, resource forks, and
+    # extended attributes that a .app bundle needs to stay valid.
+    ditto -c -k --sequesterRsrc --keepParent "$APP_BUNDLE" "$ZIP_PATH"
+    ok "Release archive -> $ZIP_PATH"
+
+    echo ""
+    echo -e "${BOLD}${GREEN}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${NC}"
+    echo -e "${BOLD}${GREEN}  $APP_NAME v$VERSION packaged for release!${NC}"
+    echo -e "${BOLD}${GREEN}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${NC}"
+    echo ""
+    echo "  Archive : $ZIP_PATH"
+    echo ""
+    echo "  Upload it to a GitHub Release, e.g.:"
+    echo "    gh release create v$VERSION \"$ZIP_PATH\" --title \"v$VERSION\" --generate-notes"
+    echo ""
+    exit 0
+fi
 
 info "Stopping any running instances ..."
 launchctl bootout "gui/$(id -u)/$BUNDLE_ID" 2>/dev/null || true
