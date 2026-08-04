@@ -1,0 +1,48 @@
+# ── macOS ─────────────────────────────────────────────────────────────────────
+.DS_Store
+.DS_Store?
+._*
+.Spotlight-V100
+.Trashes
+Icon?
+*.icloud
+
+# ── Swift / Xcode ─────────────────────────────────────────────────────────────
+.build/
+*.o
+*.d
+*.swp
+*.lock
+*.resolved
+xcuserdata/
+*.xcworkspace/xcuserdata/
+*.xccheckout
+*.xcscmblueprint
+*.xcbkptlist
+build/
+DerivedData/
+
+# ── Swift Package Manager ─────────────────────────────────────────────────────
+.swiftpm/
+.build/
+Package.resolved
+
+# ── Generated / Temporary ─────────────────────────────────────────────────────
+/tmp/sysvitals.log
+/tmp/sysvitals.err
+
+# ── IDE ───────────────────────────────────────────────────────────────────────
+.vscode/
+*.swp
+*~
+
+# ── macOS App Bundle (built output — not source-controlled) ──────────────────
+*.app/
+*.icns
+!AppIcon.icns
+
+# ── Secrets ───────────────────────────────────────────────────────────────────
+*.p12
+*.cer
+*.mobileprovision
+ExportOptions.plist

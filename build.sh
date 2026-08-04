@@ -1,0 +1,115 @@
+#!/usr/bin/env bash
+# build.sh — Build SysVitals and install it as a native macOS .app
+#
+# Usage:
+#   ./build.sh          — build, install to ~/Applications, register LaunchAgent
+#   ./build.sh --clean  — remove build artefacts, uninstall app and LaunchAgent
+#
+# Requirements: Xcode Command Line Tools (xcode-select --install)
+
+set -euo pipefail
+
+PROJECT_DIR="$(cd "$(dirname "$0")" && pwd)"
+APP_NAME="SysVitals"
+BUNDLE_ID="com.sysvitals.app"
+INSTALL_DIR="$HOME/Applications"
+APP_BUNDLE="$INSTALL_DIR/$APP_NAME.app"
+LAUNCH_AGENT_DIR="$HOME/Library/LaunchAgents"
+LAUNCH_AGENT_PLIST="$LAUNCH_AGENT_DIR/$BUNDLE_ID.plist"
+BUILD_DIR="$PROJECT_DIR/.build/release"
+BINARY="$BUILD_DIR/$APP_NAME"
+
+GREEN='\033[0;32m'; YELLOW='\033[1;33m'; RED='\033[0;31m'; BOLD='\033[1m'; NC='\033[0m'
+ok()   { echo -e "${GREEN}✔${NC}  $*"; }
+info() { echo -e "${YELLOW}➜${NC}  $*"; }
+err()  { echo -e "${RED}✘${NC}  $*" >&2; exit 1; }
+
+if [[ "${1:-}" == "--clean" ]]; then
+    info "Stopping $APP_NAME ..."
+    launchctl bootout "gui/$(id -u)/$BUNDLE_ID" 2>/dev/null || true
+    info "Removing LaunchAgent ..."
+    rm -f "$LAUNCH_AGENT_PLIST"
+    info "Removing app bundle ..."
+    rm -rf "$APP_BUNDLE"
+    info "Removing build cache ..."
+    rm -rf "$PROJECT_DIR/.build"
+    ok "Uninstall complete."
+    exit 0
+fi
+
+HOST_ARCH="$(uname -m)"
+case "$HOST_ARCH" in
+    arm64)   BUILD_ARCH="arm64" ;;
+    x86_64)  BUILD_ARCH="x86_64" ;;
+    *)       err "Unsupported architecture: $HOST_ARCH" ;;
+esac
+
+info "Building $APP_NAME (release, $BUILD_ARCH) ..."
+cd "$PROJECT_DIR"
+swift build -c release --arch "$BUILD_ARCH" 2>&1 | grep -E '(error:|warning:|Build complete)' || true
+[[ -f "$BINARY" ]] || err "Build failed — binary not found at $BINARY"
+ok "Build complete -> $BINARY"
+
+info "Assembling $APP_NAME.app bundle ..."
+rm -rf "$APP_BUNDLE"
+mkdir -p "$APP_BUNDLE/Contents/MacOS"
+mkdir -p "$APP_BUNDLE/Contents/Resources"
+cp "$BINARY"                        "$APP_BUNDLE/Contents/MacOS/$APP_NAME"
+cp "$PROJECT_DIR/Info.plist"        "$APP_BUNDLE/Contents/Info.plist"
+[[ -f "$PROJECT_DIR/AppIcon.icns" ]] && cp "$PROJECT_DIR/AppIcon.icns" "$APP_BUNDLE/Contents/Resources/AppIcon.icns"
+[[ -f "$PROJECT_DIR/logo.png" ]]     && cp "$PROJECT_DIR/logo.png"     "$APP_BUNDLE/Contents/Resources/logo.png"
+chmod +x "$APP_BUNDLE/Contents/MacOS/$APP_NAME"
+ok "Bundle assembled -> $APP_BUNDLE"
+
+info "Code-signing (ad-hoc) ..."
+codesign --deep --force --sign - \
+    --entitlements "$PROJECT_DIR/SysMonitor.entitlements" \
+    "$APP_BUNDLE" 2>/dev/null || codesign --deep --force --sign - "$APP_BUNDLE"
+ok "Signed."
+
+info "Stopping any running instances ..."
+launchctl bootout "gui/$(id -u)/$BUNDLE_ID" 2>/dev/null || true
+# `open` (used below) launches a plain process outside the LaunchAgent job, so a
+# prior run's instance can survive the bootout above — kill it by binary path too.
+pkill -f "$APP_BUNDLE/Contents/MacOS/$APP_NAME" 2>/dev/null || true
+
+info "Installing LaunchAgent for login startup ..."
+mkdir -p "$LAUNCH_AGENT_DIR"
+
+cat > "$LAUNCH_AGENT_PLIST" << 'PLIST'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key>       <string>com.sysvitals.app</string>
+    <key>ProgramArguments</key>
+    <array><string>APPBUNDLE_PLACEHOLDER/Contents/MacOS/SysVitals</string></array>
+    <key>RunAtLoad</key>   <true/>
+    <key>KeepAlive</key>   <dict><key>Crashed</key><true/></dict>
+    <key>StandardOutPath</key>   <string>/tmp/sysvitals.log</string>
+    <key>StandardErrorPath</key> <string>/tmp/sysvitals.err</string>
+</dict>
+</plist>
+PLIST
+
+# Patch the placeholder with the real path
+sed -i '' "s|APPBUNDLE_PLACEHOLDER|$APP_BUNDLE|g" "$LAUNCH_AGENT_PLIST"
+
+launchctl bootstrap "gui/$(id -u)" "$LAUNCH_AGENT_PLIST"
+ok "LaunchAgent registered — $APP_NAME will start at every login."
+info "Launching $APP_NAME ..."
+# No separate `open` call — RunAtLoad above already launches it via launchd.
+# (Calling `open` too used to spawn a second, launchd-untracked instance.)
+
+echo ""
+echo -e "${BOLD}${GREEN}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${NC}"
+echo -e "${BOLD}${GREEN}  $APP_NAME installed and running!${NC}"
+echo -e "${BOLD}${GREEN}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${NC}"
+echo ""
+echo "  App location : $APP_BUNDLE"
+echo "  LaunchAgent  : $LAUNCH_AGENT_PLIST"
+echo "  Logs         : /tmp/sysvitals.log  /tmp/sysvitals.err"
+echo ""
+echo "  To rebuild   : ./build.sh"
+echo "  To uninstall : ./build.sh --clean"
+echo ""

@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<!--
+  SysMonitor.entitlements
+  Minimal entitlements for local (ad-hoc signed) distribution.
+  App Sandbox is DISABLED — required for host_processor_info, getifaddrs, IOKit SMC.
+-->
+<dict>
+    <!-- No sandboxing — required for low-level system APIs -->
+    <key>com.apple.security.app-sandbox</key>
+    <false/>
+    <!-- Sandbox entitlement for location access. A no-op while app-sandbox is
+         false above (kept for if this ever ships sandboxed) — the actual gate
+         on CoreWLAN's SSID lookup for this unsandboxed build is the
+         CLLocationManager authorization request in SystemMonitor.swift plus
+         the NSLocationUsageDescription/NSLocationWhenInUseUsageDescription
+         keys in Info.plist. -->
+    <key>com.apple.security.personal-information.location</key>
+    <true/>
+</dict>
+</plist>

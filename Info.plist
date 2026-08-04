@@ -1,0 +1,58 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <!-- Bundle identity -->
+    <key>CFBundleExecutable</key>
+    <string>SysVitals</string>
+    <key>CFBundleIdentifier</key>
+    <string>com.sysvitals.app</string>
+    <key>CFBundleName</key>
+    <string>SysVitals</string>
+    <key>CFBundleDisplayName</key>
+    <string>SysVitals</string>
+    <key>CFBundlePackageType</key>
+    <string>APPL</string>
+    <key>CFBundleShortVersionString</key>
+    <string>1.0.0</string>
+    <key>CFBundleVersion</key>
+    <string>1</string>
+
+    <!-- App icon -->
+    <key>CFBundleIconFile</key>
+    <string>AppIcon</string>
+
+    <!-- Minimum OS -->
+    <key>LSMinimumSystemVersion</key>
+    <string>14.0</string>
+
+    <!-- Run as a background agent — no Dock icon, no app-switcher entry -->
+    <key>LSUIElement</key>
+    <true/>
+
+    <!-- Prevent duplicate menu bar icons if the app is launched twice
+         (LaunchAgent RunAtLoad + a manual open, or a stray double-click) -->
+    <key>LSMultipleInstancesProhibited</key>
+    <true/>
+
+    <!-- Required for NSApplication to initialise correctly -->
+    <key>NSPrincipalClass</key>
+    <string>NSApplication</string>
+
+    <!-- Retina / HDR display support -->
+    <key>NSHighResolutionCapable</key>
+    <true/>
+    <key>NSSupportsAutomaticGraphicsSwitching</key>
+    <true/>
+
+    <!-- Privacy description shown in System Settings → Privacy → Location Services.
+         SysVitals does not read your actual location — Location Services
+         authorization is macOS's privacy gate for reading the current Wi-Fi
+         SSID at all (CoreWLAN returns nil without it), which is what unlocks
+         per-network data usage tracking. -->
+    <key>NSLocationUsageDescription</key>
+    <string>SysVitals uses Location Services authorization to read the current Wi-Fi network name (SSID) for per-network data usage tracking. Your actual location is never read or stored.</string>
+    <key>NSLocationWhenInUseUsageDescription</key>
+    <string>SysVitals uses Location Services authorization to read the current Wi-Fi network name (SSID) for per-network data usage tracking. Your actual location is never read or stored.</string>
+</dict>
+</plist>
