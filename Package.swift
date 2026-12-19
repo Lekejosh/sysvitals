@@ -26,7 +26,8 @@ let package = Package(
                 .linkedFramework("CoreWLAN"),          // current Wi-Fi SSID lookup
                 .linkedFramework("CoreLocation"),      // authorization gate for SSID lookup
                 .linkedFramework("UserNotifications"), // threshold alerts
-                .linkedFramework("Charts"),            // sparkline history views
+                .linkedFramework("Charts"),            // sparkline + long-term history views
+                .linkedLibrary("sqlite3"),             // long-term history store (system libsqlite3)
             ]
         ),
         .testTarget(

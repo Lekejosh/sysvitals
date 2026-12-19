@@ -5,12 +5,22 @@
 //  Copyright © 2026 Adeleke Joshua A.
 //  Licensed under the MIT License. See LICENSE in the project root for details.
 //
-//  SwiftUI popover panel — CPU, Memory, Disk, Temperature, live speeds,
-//  cumulative data usage per-interface with a reset button.
-//  Theme: follows the user's System Settings → General → Accent Color automatically.
+//  The menu bar panel. Layout, top to bottom:
+//    header (uptime · load) · CPU / GPU / Memory tiles · Network ·
+//    System (disk, memory pressure, temperatures, fans, power) · Battery ·
+//    Your top processes · Data used · footer
+//
+//  Each metric keeps its series color everywhere (see Theme); text stays in
+//  the system inks and a small colored key beside it carries identity.
+//  Status colors appear only for state (a nearly full disk, memory or
+//  thermal pressure, low battery), always with an icon and a label.
+//
+//  Rendering cost matters here — the panel redraws every refresh tick while
+//  open — so nothing animates per tick and the mini charts are plain Paths.
 //
 
 import SwiftUI
+import AppKit
 
 // MARK: - Root
 
@@ -18,551 +28,871 @@ struct DropdownView: View {
     @ObservedObject var monitor: SystemMonitor
     @ObservedObject var preferences: Preferences = .shared
     var onPreferences: () -> Void = {}
+    var onHistory: () -> Void = {}
+
+    static let width: CGFloat = 340
+
+    @State private var contentHeight: CGFloat = 760
+
+    /// Never taller than the screen: past that, the panel scrolls.
+    private var maxHeight: CGFloat {
+        max((NSScreen.main?.visibleFrame.height ?? 900) - 40, 400)
+    }
 
     var body: some View {
-        ScrollView(.vertical, showsIndicators: false) {
-            VStack(alignment: .leading, spacing: 0) {
-
-                HeaderView(onPreferences: onPreferences)
-                    .padding(.horizontal, 16)
-                    .padding(.top, 16)
-                    .padding(.bottom, 12)
-
-                Divider().padding(.horizontal, 8)
-
-                // ── System metrics ────────────────────────────────────────────
-                VStack(alignment: .leading, spacing: 14) {
-                    MetricRow(icon: "cpu",           label: "CPU",
-                              value: String(format: "%.1f%%", monitor.cpuUsage),
-                              progress: monitor.cpuUsage / 100, color: .blue,
-                              history: monitor.cpuHistory)
-
-                    MetricRow(icon: "memorychip",    label: "Memory",
-                              value: String(format: "%.1f / %.0f GB",
-                                            monitor.memoryUsedGB, monitor.memoryTotalGB),
-                              progress: monitor.memoryUsage / 100, color: .purple,
-                              history: monitor.memoryHistory)
-
-                    MetricRow(icon: "internaldrive", label: "Disk",
-                              value: String(format: "%.0f / %.0f GB",
-                                            monitor.diskUsedGB, monitor.diskTotalGB),
-                              progress: monitor.diskUsage / 100, color: .orange)
-                }
-                .padding(.horizontal, 16)
-                .padding(.vertical, 14)
-
-                Divider().padding(.horizontal, 8)
-
-                TemperatureRow(celsius: monitor.cpuTemperature,
-                               thermalState: monitor.thermalState,
-                               unit: preferences.temperatureUnit)
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 12)
-
-                Divider().padding(.horizontal, 8)
-
-                NetworkSpeedSection(download: monitor.downloadSpeed,
-                                    upload:   monitor.uploadSpeed)
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 14)
-
-                Divider().padding(.horizontal, 8)
-
-                DataUsageSection(monitor: monitor)
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 14)
-
-                Divider().padding(.horizontal, 8)
-
-                QuitButton()
-                    .padding(.horizontal, 16)
-                    .padding(.top, 10)
-                    .padding(.bottom, 14)
-            }
+        ScrollView(.vertical, showsIndicators: contentHeight > maxHeight) {
+            content
+                .background(GeometryReader { geo in
+                    Color.clear.preference(key: PanelHeightKey.self, value: geo.size.height)
+                })
         }
-        .frame(width: 280)
-        .background(Color(NSColor.windowBackgroundColor))
+        .frame(width: Self.width, height: min(contentHeight, maxHeight))
+        .onPreferenceChange(PanelHeightKey.self) { contentHeight = $0 }
+    }
+
+    private var content: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HeaderView(bootTime: monitor.bootTime, loadAverage: monitor.loadAverage,
+                       refreshInterval: preferences.refreshInterval,
+                       onPreferences: onPreferences, onHistory: onHistory)
+                .padding(.horizontal, 4)
+                .padding(.bottom, 2)
+
+            HStack(spacing: 8) {
+                StatTile(title: "CPU", color: Theme.cpu,
+                         value: monitor.cpuUsage,
+                         detail: "\(monitor.cpuCoreCount) cores",
+                         history: monitor.cpuHistory)
+                if let gpu = monitor.gpuUsage {
+                    StatTile(title: "GPU", color: Theme.gpu,
+                             value: gpu,
+                             detail: monitor.gpuMemoryUsedGB.map { String(format: "%.1f GB used", $0) } ?? "Graphics",
+                             history: monitor.gpuHistory)
+                }
+                StatTile(title: "Memory", color: Theme.memory,
+                         value: monitor.memoryUsage,
+                         detail: String(format: "%.1f of %.0f GB", monitor.memoryUsedGB, monitor.memoryTotalGB),
+                         history: monitor.memoryHistory)
+            }
+
+            NetworkTile(monitor: monitor)
+
+            SystemTile(monitor: monitor, unit: preferences.temperatureUnit)
+
+            if let battery = monitor.battery {
+                BatteryTile(battery: battery)
+            }
+
+            ProcessesTile(processes: monitor.topProcesses)
+
+            DataUsageTile(monitor: monitor)
+
+            FooterView()
+                .padding(.horizontal, 4)
+                .padding(.top, 2)
+        }
+        .padding(12)
+        .frame(width: Self.width)
+        .fixedSize(horizontal: false, vertical: true)
     }
 }
 
+private struct PanelHeightKey: PreferenceKey {
+    static var defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = max(value, nextValue()) }
+}
+
 // MARK: - Header
-// Uses the icon/SysVitalsTemplate.svg mark and Color.accentColor which follows
-// System Settings → General → Accent Color automatically.
 
 private struct HeaderView: View {
+    let bootTime: Date?
+    let loadAverage: [Double]
+    let refreshInterval: Double
     let onPreferences: () -> Void
-    @ObservedObject private var preferences = Preferences.shared
+    let onHistory: () -> Void
+
+    private var subtitle: String {
+        var parts: [String] = []
+        if let bootTime { parts.append("Up \(Format.uptime(since: bootTime))") }
+        if let load = loadAverage.first { parts.append(String(format: "Load %.2f", load)) }
+        return parts.isEmpty ? "Live · every \(Int(refreshInterval)) s" : parts.joined(separator: " · ")
+    }
 
     var body: some View {
         HStack(spacing: 10) {
-            // Logo badge — tinted with the system accent color
-            ZStack {
-                RoundedRectangle(cornerRadius: 9, style: .continuous)
-                    .fill(
-                        LinearGradient(
-                            colors: [Color.accentColor.opacity(0.75), Color.accentColor],
-                            startPoint: .topLeading,
-                            endPoint:   .bottomTrailing
-                        )
-                    )
-                    .frame(width: 36, height: 36)
+            AppBadge()
 
-                if let url = Bundle.main.url(forResource: "SysVitalsTemplate", withExtension: "svg"),
-                   let mark = NSImage(contentsOf: url) {
-                    Image(nsImage: mark)
-                        .resizable()
-                        .renderingMode(.template)
-                        .scaledToFit()
-                        .foregroundColor(.white)
-                        .frame(width: 22, height: 16)
-                } else {
-                    // Fallback SF Symbol if the mark asset isn't found
-                    Image(systemName: "waveform.path.ecg")
-                        .font(.system(size: 16, weight: .semibold))
-                        .foregroundColor(.white)
-                }
-            }
-            .shadow(color: Color.accentColor.opacity(0.35), radius: 4, x: 0, y: 2)
-
-            VStack(alignment: .leading, spacing: 2) {
+            VStack(alignment: .leading, spacing: 1) {
                 Text("SysVitals")
-                    .font(.system(size: 14, weight: .bold))
-
-                Text("Live metrics · \(Int(preferences.refreshInterval))s refresh")
-                    .font(.system(size: 10))
-                    .foregroundColor(.secondary)
+                    .font(.system(size: 13, weight: .semibold))
+                Text(subtitle)
+                    .font(.system(size: 10.5))
+                    .monospacedDigit()
+                    .foregroundStyle(.secondary)
+                    .help(loadAverage.count == 3
+                          ? String(format: "Load average (1, 5, 15 min): %.2f, %.2f, %.2f · refreshing every %d s",
+                                   loadAverage[0], loadAverage[1], loadAverage[2], Int(refreshInterval))
+                          : "Refreshing every \(Int(refreshInterval)) s")
             }
 
             Spacer()
 
-            // Subtle accent pip — pulses on each refresh cycle as a live indicator
-            Circle()
-                .fill(Color.accentColor)
-                .frame(width: 6, height: 6)
-                .shadow(color: Color.accentColor.opacity(0.6), radius: 3)
-
-            Button(action: onPreferences) {
-                Image(systemName: "gearshape")
-                    .font(.system(size: 13, weight: .medium))
-                    .foregroundColor(.secondary)
-            }
-            .buttonStyle(.plain)
-            .help("Preferences…")
+            IconButton(symbol: "chart.xyaxis.line", help: "History…", action: onHistory)
+            IconButton(symbol: "gearshape", help: "Preferences…", action: onPreferences)
         }
     }
 }
 
-// MARK: - Metric Row (with progress bar)
+/// The vitals-trace mark on an accent-tinted rounded square — follows
+/// System Settings → Appearance → Accent color.
+private struct AppBadge: View {
+    var body: some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                .fill(LinearGradient(colors: [Color.accentColor.opacity(0.85), Color.accentColor],
+                                     startPoint: .top, endPoint: .bottom))
+            if let url = Bundle.main.url(forResource: "SysVitalsTemplate", withExtension: "svg"),
+               let mark = NSImage(contentsOf: url) {
+                Image(nsImage: mark)
+                    .resizable()
+                    .renderingMode(.template)
+                    .scaledToFit()
+                    .foregroundStyle(.white)
+                    .frame(width: 17, height: 12)
+            } else {
+                Image(systemName: "waveform.path.ecg")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(.white)
+            }
+        }
+        .frame(width: 28, height: 28)
+    }
+}
 
-struct MetricRow: View {
-    let icon:     String
-    let label:    String
-    let value:    String
-    let progress: Double   // 0–1
-    let color:    Color
-    var history:  [Double] = []   // when non-empty, renders a sparkline below the bar
+// MARK: - CPU / Memory tile
+
+private struct StatTile: View {
+    let title: String
+    let color: Color
+    let value: Double
+    let detail: String
+    let history: [Double]
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            SeriesLabel(title: title, color: color)
+
+            Text(Format.percent(value))
+                .font(.system(size: 22, weight: .semibold))
+                .padding(.top, 2)
+
+            Text(detail)
+                .font(.system(size: 10))
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+
+            SparklineView(values: history, color: color, height: 30)
+                .padding(.top, 6)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("\(title) \(Format.percent(value)), \(detail)")
+        .card(padding: 10, fill: Theme.tileFill, cornerRadius: 10)
+    }
+}
+
+/// Small colored key + label in secondary ink — the label never wears the series color.
+private struct SeriesLabel: View {
+    let title: String
+    let color: Color
+
+    var body: some View {
+        HStack(spacing: 5) {
+            Circle().fill(color).frame(width: 7, height: 7)
+            Text(title)
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(.secondary)
+        }
+    }
+}
+
+// MARK: - Network tile
+
+private struct NetworkTile: View {
+    @ObservedObject var monitor: SystemMonitor
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text("Network")
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(.secondary)
+                Spacer()
+                if let ssid = monitor.currentSSID {
+                    Label(ssid, systemImage: "wifi")
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+            }
+
+            // Two small multiples rather than one shared chart: upload is
+            // usually a fraction of download and would flatten to nothing on
+            // a shared scale. Each sparkline shows its own recent shape.
+            HStack(alignment: .top, spacing: 14) {
+                VStack(alignment: .leading, spacing: 6) {
+                    RateFigure(color: Theme.download, label: "Download", symbol: "arrow.down",
+                               value: Format.rate(monitor.downloadBytesPerSec))
+                    SparklineView(values: monitor.downloadHistory, color: Theme.download,
+                                  scale: .auto(floor: 10 * 1_024), height: 30)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                VStack(alignment: .leading, spacing: 6) {
+                    RateFigure(color: Theme.upload, label: "Upload", symbol: "arrow.up",
+                               value: Format.rate(monitor.uploadBytesPerSec))
+                    SparklineView(values: monitor.uploadHistory, color: Theme.upload,
+                                  scale: .auto(floor: 10 * 1_024), height: 30)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
+        .card(padding: 10, fill: Theme.tileFill, cornerRadius: 10)
+    }
+}
+
+private struct RateFigure: View {
+    let color: Color
+    let label: String
+    let symbol: String
+    let value: String
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            HStack(spacing: 5) {
+                LineKey(color: color)
+                Text(label)
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(.secondary)
+            }
+            HStack(spacing: 3) {
+                Image(systemName: symbol)
+                    .font(.system(size: 10, weight: .bold))
+                    .foregroundStyle(.secondary)
+                Text(value)
+                    .font(.system(size: 15, weight: .semibold))
+                    .monospacedDigit()
+            }
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("\(label) \(value)")
+    }
+}
+
+// MARK: - System: disk, memory pressure, temperatures, fans, power
+
+private struct SystemTile: View {
+    @ObservedObject var monitor: SystemMonitor
+    let unit: Preferences.TemperatureUnit
+
+    private var diskFree: Double { max(monitor.diskTotalGB - monitor.diskUsedGB, 0) }
+
+    private var temperatureText: String? {
+        var parts: [String] = []
+        if let cpu = monitor.cpuTemperature { parts.append("CPU \(Format.shortTemperature(cpu, unit: unit))") }
+        if let gpu = monitor.gpuTemperature { parts.append("GPU \(Format.shortTemperature(gpu, unit: unit))") }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
+
+    /// One figure for the row (the average across fans); each fan is in the tooltip.
+    private var fanText: String? {
+        guard !monitor.fans.isEmpty else { return nil }
+        if monitor.fans.allSatisfy({ $0.rpm < 1 }) { return "Off" }
+        return Format.rpm(monitor.fans.map(\.rpm).reduce(0, +) / Double(monitor.fans.count))
+    }
+
+    private var fanHelp: String {
+        let speeds = monitor.fans.enumerated().map { "Fan \($0.offset + 1): \(Format.rpm($0.element.rpm))" }
+        let max = monitor.fans.compactMap(\.maxRPM).first.map { " (max \(Format.rpm($0)))" } ?? ""
+        return speeds.joined(separator: ", ") + max
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 9) {
+            VStack(alignment: .leading, spacing: 6) {
+                RowHeader(symbol: "internaldrive", title: "Disk") {
+                    Text("\(Format.percent(monitor.diskUsage)) used · \(Self.gb(diskFree)) free")
+                        .font(.system(size: 11))
+                        .monospacedDigit()
+                        .foregroundStyle(.secondary)
+                }
+                MeterBar(fraction: monitor.diskUsage / 100,
+                         color: Theme.meterColor(percent: monitor.diskUsage, tint: .accentColor))
+                HStack(spacing: 10) {
+                    if monitor.diskUsage >= 85 {
+                        HStack(spacing: 4) {
+                            Image(systemName: "exclamationmark.triangle.fill")
+                                .foregroundStyle(Theme.meterColor(percent: monitor.diskUsage, tint: .accentColor))
+                            Text(monitor.diskUsage >= 95 ? "Almost full" : "Getting full")
+                        }
+                        .font(.system(size: 10.5, weight: .medium))
+                    }
+                    Spacer()
+                    Text("Read \(Format.rate(monitor.diskReadBytesPerSec)) · Write \(Format.rate(monitor.diskWriteBytesPerSec))")
+                        .font(.system(size: 10.5))
+                        .monospacedDigit()
+                        .foregroundStyle(.secondary)
+                }
+            }
+
+            Divider()
+
+            RowHeader(symbol: "memorychip", title: "Memory pressure") {
+                if monitor.swapUsedBytes > 0 {
+                    Text("Swap \(Format.bytes(monitor.swapUsedBytes))")
+                        .font(.system(size: 11))
+                        .monospacedDigit()
+                        .foregroundStyle(.secondary)
+                }
+                StatusPill(symbol: monitor.memoryPressure.symbol, label: monitor.memoryPressure.label,
+                           color: monitor.memoryPressure.statusColor)
+                    .help("How hard macOS is working to find free memory. Elevated or Critical means apps are being slowed by compression and swapping.")
+            }
+
+            Divider()
+
+            RowHeader(symbol: "thermometer.medium", title: "Temperature") {
+                if let temperatureText {
+                    Text(temperatureText)
+                        .font(.system(size: 11))
+                        .monospacedDigit()
+                        .foregroundStyle(.secondary)
+                }
+                StatusPill(symbol: monitor.thermalState.statusSymbol, label: monitor.thermalState.statusLabel,
+                           color: monitor.thermalState.statusColor)
+            }
+
+            if fanText != nil || monitor.systemPowerWatts != nil {
+                Divider()
+                HStack(spacing: 12) {
+                    if let fanText {
+                        RowHeader(symbol: "fan", title: monitor.fans.count > 1 ? "Fans" : "Fan") {
+                            Text(fanText)
+                                .font(.system(size: 11))
+                                .monospacedDigit()
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                        }
+                        .help(fanHelp)
+                    }
+                    if let watts = monitor.systemPowerWatts {
+                        RowHeader(symbol: "bolt", title: "Power") {
+                            Text(Format.watts(watts))
+                                .font(.system(size: 11))
+                                .monospacedDigit()
+                                .foregroundStyle(.secondary)
+                        }
+                        .help("Total power the Mac is drawing right now")
+                    }
+                }
+            }
+        }
+        .card(padding: 10, fill: Theme.tileFill, cornerRadius: 10)
+    }
+
+    private static func gb(_ value: Double) -> String {
+        value >= 1_000 ? String(format: "%.1f TB", value / 1_000) : String(format: "%.0f GB", value)
+    }
+}
+
+/// Icon + title on the left, trailing content on the right.
+private struct RowHeader<Trailing: View>: View {
+    let symbol: String
+    let title: String
+    @ViewBuilder let trailing: () -> Trailing
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Image(systemName: symbol)
+                .font(.system(size: 11))
+                .foregroundStyle(.secondary)
+                .frame(width: 14)
+            Text(title).font(.system(size: 12, weight: .medium)).lineLimit(1)
+            Spacer(minLength: 6)
+            trailing()
+        }
+    }
+}
+
+// MARK: - Battery
+
+private struct BatteryTile: View {
+    let battery: BatteryInfo
+
+    private var symbol: String {
+        if battery.state == .charging { return "battery.100percent.bolt" }
+        switch battery.percent {
+        case 88...: return "battery.100percent"
+        case 63..<88: return "battery.75percent"
+        case 38..<63: return "battery.50percent"
+        case 13..<38: return "battery.25percent"
+        default:      return "battery.0percent"
+        }
+    }
+
+    /// Neutral like the macOS battery icon; green while charging; status
+    /// colors (with a label) when low.
+    private var meterColor: Color {
+        if battery.state == .charging { return Theme.good }
+        if battery.state == .onBattery && battery.percent <= 10 { return Theme.critical }
+        if battery.state == .onBattery && battery.percent <= 20 { return Theme.warning }
+        return Color.primary.opacity(0.55)
+    }
+
+    private var stateText: String {
+        let time = battery.minutesRemaining.map { Format.duration(Int64($0) * 60) }
+        switch battery.state {
+        case .charging:
+            var text = "Charging"
+            if let time { text += " · \(time) to full" }
+            if let w = battery.watts, w > 0.5 { text += " · \(Format.watts(w))" }
+            return text
+        case .charged:
+            return "Charged" + (battery.adapterWatts.map { " · \($0) W adapter" } ?? " · on power adapter")
+        case .notCharging:
+            return "On power adapter · not charging"
+        case .onBattery:
+            var text = "On battery"
+            if let time { text += " · \(time) left" }
+            if let w = battery.watts, w < -0.5 { text += " · using \(Format.watts(-w))" }
+            return text
+        }
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 6) {
-                Image(systemName: icon)
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundColor(color)
-                    .frame(width: 14)
-                Text(label)
+            RowHeader(symbol: symbol, title: "Battery") {
+                if battery.state == .onBattery && battery.percent <= 20 {
+                    HStack(spacing: 3) {
+                        Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(meterColor)
+                        Text("Low")
+                    }
+                    .font(.system(size: 10.5, weight: .medium))
+                }
+                Text("\(battery.percent)%")
                     .font(.system(size: 12, weight: .semibold))
-                Spacer()
-                Text(value)
-                    .font(.system(size: 11, weight: .medium, design: .monospaced))
-                    .foregroundColor(.secondary)
+                    .monospacedDigit()
             }
-            ProgressBar(progress: progress, color: color)
-
-            if history.count > 1 {
-                SparklineView(values: history, color: color)
+            MeterBar(fraction: Double(battery.percent) / 100, color: meterColor)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(stateText)
+                if !healthText.isEmpty { Text(healthText).foregroundStyle(.tertiary) }
             }
+            .lineLimit(1)
+            .font(.system(size: 10.5))
+            .monospacedDigit()
+            .foregroundStyle(.secondary)
         }
+        .card(padding: 10, fill: Theme.tileFill, cornerRadius: 10)
+        .accessibilityElement(children: .combine)
+    }
+
+    private var healthText: String {
+        var parts: [String] = []
+        // Same wording and figure as System Settings → Battery → Battery Health.
+        if let health = battery.healthPercent { parts.append("Max capacity \(health)%") }
+        if let cycles = battery.cycleCount { parts.append("\(cycles) cycles") }
+        return parts.joined(separator: " · ")
     }
 }
 
-// MARK: - Progress Bar
+// MARK: - Top processes
 
-private struct ProgressBar: View {
-    let progress: Double
-    let color:    Color
+private struct ProcessesTile: View {
+    let processes: [ProcessUsage]
+    @AppStorage("sv.panel.showProcesses") private var isExpanded = true
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            DisclosureHeader(title: "Your top processes", count: nil, isExpanded: $isExpanded)
+                .help("Your own apps and processes, by CPU. System processes owned by other users need admin rights to measure.")
+            if isExpanded {
+                if processes.isEmpty {
+                    Text("Measuring…")
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(.secondary)
+                } else {
+                    VStack(spacing: 6) {
+                        HStack {
+                            Spacer()
+                            Text("CPU").frame(width: 52, alignment: .trailing)
+                            Text("Memory").frame(width: 62, alignment: .trailing)
+                        }
+                        .font(.system(size: 9.5, weight: .medium))
+                        .foregroundStyle(.tertiary)
+                        ForEach(processes) { process in
+                            ProcessRow(process: process)
+                        }
+                    }
+                }
+            }
+        }
+        .card(padding: 10, fill: Theme.tileFill, cornerRadius: 10)
+    }
+}
+
+private struct ProcessRow: View {
+    let process: ProcessUsage
+
+    var body: some View {
+        let app = NSRunningApplication(processIdentifier: process.pid)
+        HStack(spacing: 6) {
+            Group {
+                if let icon = app?.icon {
+                    Image(nsImage: icon).resizable()
+                } else {
+                    Image(systemName: "gearshape").foregroundStyle(.secondary)
+                }
+            }
+            .frame(width: 14, height: 14)
+            Text(app?.localizedName ?? process.name)
+                .font(.system(size: 11.5))
+                .lineLimit(1)
+                .truncationMode(.middle)
+            Spacer(minLength: 6)
+            Text(String(format: "%.1f%%", process.cpuPercent))
+                .frame(width: 52, alignment: .trailing)
+            Text(Format.bytes(process.memoryBytes))
+                .frame(width: 62, alignment: .trailing)
+                .foregroundStyle(.secondary)
+        }
+        .font(.system(size: 11))
+        .monospacedDigit()
+        .help("\(process.name) · PID \(process.pid)")
+    }
+}
+
+/// Meter: the fill carries the value; the unfilled track is a lighter step of the same color.
+struct MeterBar: View {
+    let fraction: Double
+    let color: Color
+    var height: CGFloat = 6
 
     var body: some View {
         GeometryReader { geo in
             ZStack(alignment: .leading) {
-                Capsule().fill(color.opacity(0.12)).frame(height: 7)
+                Capsule().fill(color.opacity(0.18))
                 Capsule()
-                    .fill(LinearGradient(colors: [color.opacity(0.65), color],
-                                        startPoint: .leading, endPoint: .trailing))
-                    .frame(width: max(geo.size.width * CGFloat(min(max(progress, 0), 1)), 0),
-                           height: 7)
-                    .animation(.easeInOut(duration: 0.45), value: progress)
+                    .fill(color)
+                    .frame(width: max(geo.size.width * CGFloat(min(max(fraction, 0), 1)), height))
+                    .animation(.easeInOut(duration: 0.45), value: fraction)
             }
         }
-        .frame(height: 7)
+        .frame(height: height)
     }
 }
 
-// MARK: - Temperature Row
-
-private struct TemperatureRow: View {
-    let celsius:      Double
-    let thermalState: ProcessInfo.ThermalState
-    let unit:         Preferences.TemperatureUnit
-
-    private var showExact: Bool { celsius > 1 }
-
-    private var displayValue: String {
-        unit == .celsius
-            ? String(format: "%.0f °C", celsius)
-            : String(format: "%.0f °F", Support.celsiusToFahrenheit(celsius))
-    }
-
-    private var stateColor: Color {
-        if showExact {
-            switch celsius {
-            case ..<60:   return Color(red: 0.18, green: 0.72, blue: 0.42)
-            case ..<75:   return .blue
-            case ..<90:   return .orange
-            default:      return .red
-            }
-        }
-        switch thermalState {
-        case .nominal:    return Color(red: 0.18, green: 0.72, blue: 0.42)
-        case .fair:       return .blue
-        case .serious:    return .orange
-        case .critical:   return .red
-        @unknown default: return .secondary
-        }
-    }
-
-    private var stateLabel: String {
-        if showExact {
-            switch celsius {
-            case ..<60:   return "Cool"
-            case ..<75:   return "Normal"
-            case ..<90:   return "Warm"
-            default:      return "Hot"
-            }
-        }
-        switch thermalState {
-        case .nominal:    return "Nominal"
-        case .fair:       return "Fair"
-        case .serious:    return "Serious"
-        case .critical:   return "Critical"
-        @unknown default: return "Unknown"
-        }
-    }
+/// Status: icon + label + status color, never color alone.
+private struct StatusPill: View {
+    let symbol: String
+    let label: String
+    let color: Color
 
     var body: some View {
-        HStack(spacing: 6) {
-            Image(systemName: "thermometer.medium")
-                .font(.system(size: 12, weight: .semibold))
-                .foregroundColor(stateColor)
-                .frame(width: 14)
-
-            Text("CPU Temp")
-                .font(.system(size: 12, weight: .semibold))
-
-            Spacer()
-
-            Text(stateLabel)
-                .font(.system(size: 10, weight: .medium))
-                .padding(.horizontal, 6)
-                .padding(.vertical, 2)
-                .background(stateColor.opacity(0.12))
-                .clipShape(Capsule())
-                .foregroundColor(stateColor)
-
-            if showExact {
-                Text(displayValue)
-                    .font(.system(size: 11, weight: .medium, design: .monospaced))
-                    .foregroundColor(.secondary)
-            }
+        HStack(spacing: 4) {
+            Image(systemName: symbol)
+                .font(.system(size: 9.5, weight: .bold))
+                .foregroundStyle(color)
+            Text(label)
+                .font(.system(size: 10.5, weight: .medium))
         }
+        .padding(.horizontal, 7)
+        .padding(.vertical, 2.5)
+        .background(Capsule().fill(color.opacity(0.16)))
+        .accessibilityElement(children: .combine)
     }
 }
 
-// MARK: - Network Speed Section
+// MARK: - Data used
 
-private struct NetworkSpeedSection: View {
-    let download: String
-    let upload:   String
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 9) {
-            SectionLabel(icon: "network", title: "Live Speeds")
-
-            SpeedRow(icon: "arrow.down.circle.fill",
-                     color: Color(red: 0.18, green: 0.72, blue: 0.42),
-                     label: "Download", value: download)
-
-            SpeedRow(icon: "arrow.up.circle.fill",
-                     color: Color(red: 1.0, green: 0.27, blue: 0.23),
-                     label: "Upload",   value: upload)
-        }
-    }
-}
-
-private struct SpeedRow: View {
-    let icon: String; let color: Color; let label: String; let value: String
-    var body: some View {
-        HStack(spacing: 6) {
-            Image(systemName: icon).font(.system(size: 13)).foregroundColor(color)
-            Text(label).font(.system(size: 12))
-            Spacer()
-            Text(value)
-                .font(.system(size: 12, weight: .medium, design: .monospaced))
-        }
-    }
-}
-
-// MARK: - Data Usage Section
-
-private struct DataUsageSection: View {
+private struct DataUsageTile: View {
     @ObservedObject var monitor: SystemMonitor
-    @State private var isExpanded     = false
-    @State private var isWifiExpanded = true  // Wi-Fi SSIDs open by default
+    @AppStorage("sv.panel.showNetworks") private var showNetworks = false
+    @AppStorage("sv.panel.showInterfaces") private var showInterfaces = false
+
+    private static let maxNetworkRows = 3
 
     private static let dateFmt: DateFormatter = {
         let f = DateFormatter()
-        f.dateStyle = .short; f.timeStyle = .short
+        f.dateStyle = .medium; f.timeStyle = .none
         return f
     }()
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 6) {
-                SectionLabel(icon: "chart.bar.xaxis", title: "Data Usage")
+        VStack(alignment: .leading, spacing: 9) {
+            HStack(alignment: .firstTextBaseline) {
+                Text("Data used")
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(.secondary)
+                Text("since \(Self.dateFmt.string(from: monitor.dataResetDate))")
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(.tertiary)
                 Spacer()
-                ResetButton { monitor.resetDataUsage() }
+                ConfirmingResetButton { monitor.resetDataUsage() }
             }
 
-            Text("Since \(Self.dateFmt.string(from: monitor.dataResetDate))")
-                .font(.system(size: 10))
-                .foregroundColor(.secondary)
+            HStack(spacing: 0) {
+                DataFigure(color: Theme.download, label: "Downloaded", value: Format.bytes(monitor.totalDataIn))
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                DataFigure(color: Theme.upload, label: "Uploaded", value: Format.bytes(monitor.totalDataOut))
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
 
-            DataTotalRow(icon: "arrow.down.circle.fill",
-                         color: Color(red: 0.18, green: 0.72, blue: 0.42),
-                         label: "Total Downloaded",
-                         value: SystemMonitor.formatBytes(monitor.totalDataIn))
-
-            DataTotalRow(icon: "arrow.up.circle.fill",
-                         color: Color(red: 1.0, green: 0.27, blue: 0.23),
-                         label: "Total Uploaded",
-                         value: SystemMonitor.formatBytes(monitor.totalDataOut))
-
-            // ── Wi-Fi SSIDs ────────────────────────────────────────────────
             if !monitor.ssidUsageRecords.isEmpty {
-                Button {
-                    withAnimation(.easeInOut(duration: 0.2)) { isWifiExpanded.toggle() }
-                } label: {
-                    HStack(spacing: 4) {
-                        Image(systemName: isWifiExpanded ? "chevron.down" : "chevron.right")
-                            .font(.system(size: 9, weight: .semibold))
-                        Image(systemName: "wifi")
-                            .font(.system(size: 10))
-                        Text("Wi-Fi Networks (\(monitor.ssidUsageRecords.count))")
-                            .font(.system(size: 11, weight: .medium))
-                    }
-                    .foregroundColor(.secondary)
-                }
-                .buttonStyle(.plain)
-
-                if isWifiExpanded {
-                    VStack(alignment: .leading, spacing: 7) {
-                        ForEach(monitor.ssidUsageRecords) { record in
-                            SSIDRow(record: record,
-                                    isCurrent: record.ssid == monitor.currentSSID)
+                DisclosureHeader(title: "Wi-Fi networks", count: monitor.ssidUsageRecords.count,
+                                 isExpanded: $showNetworks)
+                if showNetworks {
+                    let records = Array(monitor.ssidUsageRecords.prefix(Self.maxNetworkRows))
+                    let maxTotal = records.map { $0.totalIn + $0.totalOut }.max() ?? 1
+                    VStack(spacing: 8) {
+                        ForEach(records) { record in
+                            UsageRow(title: record.ssid,
+                                     note: record.ssid == monitor.currentSSID ? "Connected" : nil,
+                                     down: record.totalIn, up: record.totalOut, scaleMax: maxTotal)
+                        }
+                        if monitor.ssidUsageRecords.count > Self.maxNetworkRows {
+                            Text("+\(monitor.ssidUsageRecords.count - Self.maxNetworkRows) more")
+                                .font(.system(size: 10.5))
+                                .foregroundStyle(.secondary)
+                                .frame(maxWidth: .infinity, alignment: .leading)
                         }
                     }
-                    .padding(.leading, 10)
-                    .transition(.opacity.combined(with: .move(edge: .top)))
                 }
             }
 
-            // ── By Interface ───────────────────────────────────────────────
             if !monitor.networkInterfaces.isEmpty {
-                Button {
-                    withAnimation(.easeInOut(duration: 0.2)) { isExpanded.toggle() }
-                } label: {
-                    HStack(spacing: 4) {
-                        Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
-                            .font(.system(size: 9, weight: .semibold))
-                        Text("By Interface (\(monitor.networkInterfaces.count))")
-                            .font(.system(size: 11, weight: .medium))
-                    }
-                    .foregroundColor(.secondary)
-                }
-                .buttonStyle(.plain)
-
-                if isExpanded {
-                    VStack(alignment: .leading, spacing: 7) {
+                DisclosureHeader(title: "Interfaces", count: monitor.networkInterfaces.count,
+                                 isExpanded: $showInterfaces)
+                if showInterfaces {
+                    let maxTotal = monitor.networkInterfaces.map { $0.totalIn + $0.totalOut }.max() ?? 1
+                    VStack(spacing: 8) {
                         ForEach(monitor.networkInterfaces) { iface in
-                            InterfaceRow(iface: iface)
+                            UsageRow(title: iface.label, note: Self.note(for: iface.kind),
+                                     down: iface.totalIn, up: iface.totalOut, scaleMax: maxTotal)
                         }
                     }
-                    .padding(.leading, 10)
-                    .transition(.opacity.combined(with: .move(edge: .top)))
                 }
             }
         }
+        .card(padding: 10, fill: Theme.tileFill, cornerRadius: 10)
     }
-}
 
-private struct DataTotalRow: View {
-    let icon: String; let color: Color; let label: String; let value: String
-    var body: some View {
-        HStack(spacing: 6) {
-            Image(systemName: icon).font(.system(size: 11)).foregroundColor(color)
-            Text(label).font(.system(size: 11))
-            Spacer()
-            Text(value)
-                .font(.system(size: 11, weight: .semibold, design: .monospaced))
+    private static func note(for kind: InterfaceKind) -> String? {
+        switch kind {
+        case .tunnel:     return "Tunnel · not added to totals"
+        case .peerToPeer: return "Local link · not added to totals"
+        case .other:      return "Not added to totals"
+        case .physical, .loopback: return nil
         }
     }
 }
 
-private struct SSIDRow: View {
-    let record:    SSIDUsageRecord
-    let isCurrent: Bool
-
-    private static let lastSeenFmt: RelativeDateTimeFormatter = {
-        let f = RelativeDateTimeFormatter()
-        f.unitsStyle = .abbreviated
-        return f
-    }()
+private struct DataFigure: View {
+    let color: Color
+    let label: String
+    let value: String
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 3) {
+        VStack(alignment: .leading, spacing: 2) {
             HStack(spacing: 5) {
-                Image(systemName: "wifi")
-                    .font(.system(size: 10))
-                    .foregroundColor(isCurrent ? .accentColor : .secondary)
-                Text(record.ssid)
-                    .font(.system(size: 11, weight: .semibold))
-                if isCurrent {
-                    Circle()
-                        .fill(Color.green)
-                        .frame(width: 6, height: 6)
+                LineKey(color: color)
+                Text(label).font(.system(size: 10.5)).foregroundStyle(.secondary)
+            }
+            Text(value).font(.system(size: 14, weight: .semibold))
+        }
+    }
+}
+
+private struct DisclosureHeader: View {
+    let title: String
+    let count: Int?
+    @Binding var isExpanded: Bool
+
+    var body: some View {
+        Button {
+            withAnimation(.easeInOut(duration: 0.18)) { isExpanded.toggle() }
+        } label: {
+            HStack(spacing: 5) {
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 8.5, weight: .bold))
+                    .rotationEffect(.degrees(isExpanded ? 90 : 0))
+                Text(title).font(.system(size: 11, weight: .medium))
+                if let count {
+                    Text("\(count)")
+                        .font(.system(size: 10, weight: .medium))
+                        .monospacedDigit()
+                        .padding(.horizontal, 5)
+                        .background(Capsule().fill(Color.primary.opacity(0.08)))
                 }
                 Spacer()
-                Text(Self.lastSeenFmt.localizedString(for: record.lastSeen, relativeTo: Date()))
-                    .font(.system(size: 9))
-                    .foregroundColor(.secondary)
             }
-            HStack(spacing: 8) {
-                Text("↓ \(SystemMonitor.formatBytes(record.totalIn))")
-                Text("↑ \(SystemMonitor.formatBytes(record.totalOut))")
-            }
-            .font(.system(size: 10, design: .monospaced))
-            .foregroundColor(.secondary)
+            .foregroundStyle(.secondary)
+            .contentShape(Rectangle())
         }
+        .buttonStyle(.plain)
+        .padding(.top, 2)
     }
 }
 
-private struct InterfaceRow: View {
-    let iface: NetworkInterfaceData
+/// One row of a meter list: name, total, and a thin bar split into
+/// download/upload, scaled against the largest row so rows compare.
+private struct UsageRow: View {
+    let title: String
+    let note: String?
+    let down: UInt64
+    let up: UInt64
+    let scaleMax: UInt64
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 3) {
-            HStack(spacing: 4) {
-                Image(systemName: iconFor(iface.name))
-                    .font(.system(size: 10))
-                    .foregroundColor(.secondary)
-                Text(iface.label)
-                    .font(.system(size: 11, weight: .semibold))
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 6) {
+                Text(title)
+                    .font(.system(size: 11.5, weight: .medium))
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                if let note {
+                    Text(note)
+                        .font(.system(size: 10))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 6)
+                Text(Format.bytes(down + up))
+                    .font(.system(size: 11))
+                    .monospacedDigit()
+                    .foregroundStyle(.secondary)
             }
-            HStack(spacing: 8) {
-                Text("↓ \(SystemMonitor.formatBytes(iface.totalIn))")
-                Text("↑ \(SystemMonitor.formatBytes(iface.totalOut))")
-            }
-            .font(.system(size: 10, design: .monospaced))
-            .foregroundColor(.secondary)
+            SplitBar(down: down, up: up, scaleMax: scaleMax)
         }
-    }
-
-    private func iconFor(_ name: String) -> String {
-        if name.hasPrefix("en")   { return "wifi" }
-        if name.hasPrefix("utun") { return "lock.shield" }
-        return "cable.connector"
+        .help("↓ \(Format.bytes(down))   ↑ \(Format.bytes(up))")
     }
 }
 
-// MARK: - Shared sub-components
+/// Thin segmented bar: download then upload, separated by a 2pt gap.
+struct SplitBar: View {
+    let down: UInt64
+    let up: UInt64
+    let scaleMax: UInt64
+    var height: CGFloat = 4
 
-private struct SectionLabel: View {
-    let icon: String; let title: String
     var body: some View {
-        HStack(spacing: 6) {
-            Image(systemName: icon)
-                .font(.system(size: 11, weight: .semibold))
-                .foregroundColor(.secondary)
-            Text(title)
-                .font(.system(size: 12, weight: .semibold))
-                .foregroundColor(.secondary)
+        GeometryReader { geo in
+            let total = Double(down + up)
+            let length = scaleMax > 0 ? geo.size.width * CGFloat(total / Double(scaleMax)) : 0
+            let gap: CGFloat = (down > 0 && up > 0) ? 2 : 0
+            let downWidth = total > 0 ? max((length - gap) * CGFloat(Double(down) / total), 0) : 0
+            let upWidth = total > 0 ? max(length - gap - downWidth, 0) : 0
+            HStack(spacing: gap) {
+                if down > 0 { Capsule().fill(Theme.download).frame(width: max(downWidth, height)) }
+                if up > 0 { Capsule().fill(Theme.upload).frame(width: max(upWidth, height)) }
+            }
+        }
+        .frame(height: height)
+    }
+}
+
+/// Reset is destructive, so it takes two clicks: the first arms it for a
+/// few seconds and relabels it, the second confirms.
+private struct ConfirmingResetButton: View {
+    let action: () -> Void
+    @State private var armed = false
+    @State private var isHovered = false
+
+    var body: some View {
+        Button {
+            if armed {
+                armed = false
+                action()
+            } else {
+                withAnimation(.easeInOut(duration: 0.15)) { armed = true }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 3) {
+                    withAnimation(.easeInOut(duration: 0.15)) { armed = false }
+                }
+            }
+        } label: {
+            Text(armed ? "Confirm reset" : "Reset")
+                .font(.system(size: 10.5, weight: .medium))
+                .padding(.horizontal, 7)
+                .padding(.vertical, 2.5)
+                .background(Capsule().fill(armed ? Theme.critical.opacity(0.16)
+                                                 : Color.primary.opacity(isHovered ? 0.1 : 0.06)))
+                .foregroundStyle(armed ? Color.primary : Color.secondary)
+        }
+        .buttonStyle(.plain)
+        .onHover { isHovered = $0 }
+        .help(armed ? "Click again to zero all data-usage counters" : "Reset data-usage counters")
+    }
+}
+
+// MARK: - Footer
+
+private struct FooterView: View {
+    var body: some View {
+        HStack {
+            PanelTextButton(title: "Activity Monitor", symbol: "arrow.up.forward.app") {
+                if let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.ActivityMonitor") {
+                    NSWorkspace.shared.openApplication(at: url, configuration: NSWorkspace.OpenConfiguration())
+                }
+            }
+            Spacer()
+            PanelTextButton(title: "Quit", symbol: "power") {
+                NSApplication.shared.terminate(nil)
+            }
         }
     }
 }
 
-private struct ResetButton: View {
+// MARK: - Buttons
+
+private struct IconButton: View {
+    let symbol: String
+    let help: String
     let action: () -> Void
     @State private var isHovered = false
 
     var body: some View {
         Button(action: action) {
-            HStack(spacing: 3) {
-                Image(systemName: "arrow.counterclockwise")
-                    .font(.system(size: 9, weight: .semibold))
-                Text("Reset")
-                    .font(.system(size: 10, weight: .semibold))
-            }
-            .padding(.horizontal, 7)
-            .padding(.vertical, 3)
-            .background(
-                RoundedRectangle(cornerRadius: 5, style: .continuous)
-                    .fill(isHovered ? Color.accentColor.opacity(0.18)
-                                    : Color.accentColor.opacity(0.08))
-            )
-            .foregroundColor(.accentColor)
+            Image(systemName: symbol)
+                .font(.system(size: 12.5, weight: .medium))
+                .foregroundStyle(isHovered ? .primary : .secondary)
+                .frame(width: 26, height: 26)
+                .background(Circle().fill(Color.primary.opacity(isHovered ? 0.1 : 0)))
+                .contentShape(Circle())
         }
         .buttonStyle(.plain)
-        .onHover { h in withAnimation(.easeInOut(duration: 0.12)) { isHovered = h } }
+        .onHover { isHovered = $0 }
+        .help(help)
+        .accessibilityLabel(help)
     }
 }
 
-// MARK: - Quit Button
-
-private struct QuitButton: View {
+private struct PanelTextButton: View {
+    let title: String
+    let symbol: String
+    let action: () -> Void
     @State private var isHovered = false
 
     var body: some View {
-        Button { NSApplication.shared.terminate(nil) } label: {
-            HStack(spacing: 6) {
-                Spacer()
-                Image(systemName: "power").font(.system(size: 11, weight: .semibold))
-                Text("Quit SysVitals").font(.system(size: 12, weight: .semibold))
-                Spacer()
-            }
-            .padding(.vertical, 7)
-            .background(
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .fill(isHovered ? Color.red.opacity(0.12) : Color.red.opacity(0.07))
-            )
-            .foregroundColor(.red)
+        Button(action: action) {
+            Label(title, systemImage: symbol)
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(isHovered ? .primary : .secondary)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 4)
+                .background(RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .fill(Color.primary.opacity(isHovered ? 0.08 : 0)))
+                .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .onHover { h in withAnimation(.easeInOut(duration: 0.15)) { isHovered = h } }
+        .onHover { isHovered = $0 }
     }
 }
-
-// MARK: - Preview
-
-#Preview {
-    DropdownView(monitor: SystemMonitor())
-        .frame(width: 280)
-}
-

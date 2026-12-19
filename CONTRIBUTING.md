@@ -32,9 +32,24 @@ chore/short-description      # Maintenance, deps, refactors
 ### Code style
 - Follow Swift API design guidelines
 - No third-party dependencies — standard library and Apple frameworks only
-- Keep all metrics fetching on the background `fetchQueue` serial queue
+- Keep all metrics fetching on the background `fetchQueue` serial queue, and hand the main
+  thread a value snapshot — main never reads `fetchQueue` state
 - Published properties must be set on `DispatchQueue.main`
 - Use `defer` for all `vm_deallocate` and `freeifaddrs` calls
+- Colors and value formatting come from `Theme.swift` (`Theme.cpu`, `Format.rate`, …) — don't
+  hardcode hex values or format strings in views. Each metric keeps one series color
+  everywhere; status colors are only for state and always ship with an icon and a label
+- The panel redraws every tick while it's open, so keep it cheap: no per-tick animations, and
+  draw small charts with `Path`s rather than Swift Charts (which cost ~40% CPU there)
+- Use `#if DEBUG` `PreviewProvider`s, not the `#Preview` macro — the macro needs Xcode's
+  previews plugin and breaks `swift build` with only the Command Line Tools installed
+
+### Tests
+`swift test` runs the `SysVitalsTests` target. It needs full Xcode (XCTest isn't part of the
+Command Line Tools); CI runs it on every push and PR. Keep logic that can be tested out of views
+and syscalls — e.g. `HistoryAggregator`, `HistoryRollup`, `HistorySummary`, `MenuBarTitle`,
+`InterfaceKind.classify`, `GPUReader.parse`, `BatteryReader.parse`, `ProcessSampler.rank`, and the
+static helpers on `SystemMonitor`.
 
 ### Commit messages
 Use [Conventional Commits](https://www.conventionalcommits.org/):
@@ -79,13 +94,25 @@ Open an issue with the label `enhancement` and describe:
 
 ```
 sysvitals/
-├── SystemMonitor.swift    # All data polling — add new metrics here
-├── DropdownView.swift     # All UI — add new UI sections here
-├── SysMonitorApp.swift    # Entry point and menu bar — minimal changes needed
-├── build.sh               # Build + install script
-├── Package.swift          # SPM manifest
-├── Info.plist             # App bundle config
-└── Sources/SysVitals/     # SPM source root (symlinks to above Swift files)
+├── SystemMonitor.swift       # All data polling — add new metrics here
+├── NetworkCounters.swift     # 64-bit per-interface byte counters + interface classification
+├── SMCReader.swift           # SMC sensors: CPU/GPU temperature, fans, system power
+├── GPUReader.swift           # GPU utilization + memory from IOAccelerator statistics
+├── BatteryReader.swift       # Battery charge/state/health (IOPowerSources + AppleSmartBattery)
+├── SystemInfo.swift          # Memory pressure, swap, disk activity, load average, boot time
+├── ProcessSampler.swift      # Top processes by CPU (only while the panel is open)
+├── Theme.swift               # Design tokens (series/status colors, cards) + value formatters
+├── DropdownView.swift        # Menu bar panel UI — add new panel sections here
+├── SparklineView.swift       # The panel's mini charts
+├── SysMonitorApp.swift       # Entry point and menu bar — minimal changes needed
+├── HistoryStore.swift        # Long-term history persistence (SQLite)
+├── HistoryAggregator.swift   # Pure bucket/rollup/peak/downsample logic — no I/O
+├── HistoryRecorder.swift     # Glue between SystemMonitor's poll loop and HistoryStore
+├── HistoryView.swift         # History window UI (+ HistoryChartView/HeatmapView/etc.)
+├── build.sh                  # Build + install script
+├── Package.swift             # SPM manifest
+├── Info.plist                # App bundle config
+└── Sources/SysVitals/        # SPM source root (symlinks to above Swift files — add one per new file)
 ```
 
 ---
