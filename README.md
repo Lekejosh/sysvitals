@@ -7,34 +7,33 @@ A lightweight, native macOS menu bar app that shows real-time CPU, RAM, Disk, Te
 ## Screenshot
 
 ```
-cpu  CPU:12%  RAM:74%  ↓9.0KB/s ↑0.5KB/s   ← always visible in your menu bar
+[mark]  CPU:23%  RAM:64%  ↓1.2MB/s ↑84.0KB/s  56°C     ← always visible in your menu bar
 ```
 
-Clicking it opens a clean dropdown panel:
+Clicking it opens the panel:
 
 ```
-┌─────────────────────────────────┐
-│  ⬡  SysVitals              │
-│     Live metrics · 2s refresh   │
-├─────────────────────────────────┤
-│  CPU           9.3%  ████░░░░░  │
-│  Memory  11.8 / 16 GB  ███████  │
-│  Disk   364 / 460 GB  ████████  │
-├─────────────────────────────────┤
-│  🌡  CPU Temp         Nominal   │
-├─────────────────────────────────┤
-│  Live Speeds                    │
-│  ↓ Download          9.0 KB/s   │
-│  ↑ Upload            0.5 KB/s   │
-├─────────────────────────────────┤
-│  Data Usage             Reset   │
-│  Since 6/9/26, 4:48 PM          │
-│  ↓ Total Downloaded   18.6 MB   │
-│  ↑ Total Uploaded    748.0 KB   │
-│  › By Interface (1)             │
-├─────────────────────────────────┤
-│        ⏻  Quit SysVitals       │
-└─────────────────────────────────┘
+┌──────────────────────────────────────────┐
+│ [■] SysVitals                     📈  ⚙  │
+│     Up 18d 8h · Load 4.45                │
+│ ┌───────────┐ ┌───────────┐ ┌──────────┐ │
+│ │ ● CPU     │ │ ● GPU     │ │ ● Memory │ │
+│ │ 23%       │ │ 11%       │ │ 64%      │ │
+│ │ 12 cores  │ │ 0.9 GB    │ │ 15 of 24 │ │
+│ │ _╱╲_╱‾●   │ │ __╱‾‾●    │ │ ‾‾‾‾‾●   │ │
+│ └───────────┘ └───────────┘ └──────────┘ │
+│ Network        ↓ 1.20 MB/s  ↑ 84.0 KB/s  │
+│ Disk   ████████████░░░  78% · 219 GB free│
+│        Read 4.1 MB/s · Write 1.1 MB/s    │
+│ Memory pressure   Swap 3.0 GB  ! Elevated│
+│ Temperature  CPU 56° · GPU 50°  ✓ Normal │
+│ Fans 2,413 rpm            Power 11.1 W   │
+│ Battery 100% · Charged · Max cap. 100%   │
+│ Your top processes        CPU    Memory  │
+│   Safari                 87.6%   520 MB  │
+│ Data used since Dec 10            Reset  │
+│ ↗ Activity Monitor                ⏻ Quit │
+└──────────────────────────────────────────┘
 ```
 
 ---
@@ -43,17 +42,40 @@ Clicking it opens a clean dropdown panel:
 
 | Metric | Detail |
 |---|---|
-| **CPU Usage** | Per-core delta sampling via `host_processor_info` |
+| **CPU Usage** | Per-core delta sampling via `host_processor_info`, plus load average and uptime |
+| **GPU Usage** | Utilization and GPU memory in use from the GPU driver's statistics (Apple Silicon and Intel/AMD); optional in the menu bar; recorded in History |
 | **RAM Usage** | Active + Wired + Compressed pages via `host_statistics64` |
-| **Disk Usage** | Used vs total space via `statfs` on `/` |
-| **CPU Temperature** | Exact °C on Intel (SMC) · Thermal state badge on Apple Silicon |
-| **Live Network Speed** | Download / Upload KB/s or MB/s via `getifaddrs` |
+| **Memory Pressure** | The kernel's own Normal / Elevated / Critical verdict — the real sign memory is tight — plus swap in use |
+| **Disk Activity** | Live read and write speed across all drives |
+| **Fans & Power** | Fan speeds and total system power draw (watts) from the SMC |
+| **Battery** | Charge, charging state, time remaining, maximum capacity (the same figure as System Settings), cycle count, charge/drain watts, adapter wattage |
+| **Top Processes** | Your apps and processes using the most CPU right now, with their memory — sampled only while the panel is open |
+| **Disk Usage** | Used vs total space on the startup disk, counting purgeable space as free — matches Finder |
+| **Temperatures** | Average CPU and GPU temperature from the SMC on Intel and Apple Silicon (M1–M4), plus the system's thermal state (Normal / Warm / Hot / Critical) |
+| **Live Network Speed** | Download / Upload from 64-bit interface counters; VPN and Private Relay tunnels aren't double-counted |
 | **Cumulative Data Usage** | Per-interface and per-Wi-Fi-network totals, persisted across restarts, resettable |
-| **History Sparklines** | Rolling ~2-minute CPU and Memory history rendered as mini charts in the panel |
+| **Live Mini Charts** | Rolling ~2-minute CPU, GPU, Memory, Download, and Upload sparklines in the panel |
+| **Long-Term History** | Up to 30 days of CPU/Memory/Network/Wi-Fi trends in a dedicated window — peak periods, a weekday × hour heatmap, and gap-aware charts that never hide a spike. See below |
 | **Threshold Alerts** | Opt-in local notification when CPU, Memory, or Disk usage crosses a threshold you set |
-| **Preferences** | Refresh interval, °C/°F, per-metric menu bar visibility, and alert thresholds — via the gear icon |
+| **Preferences** | Refresh interval, °C/°F, per-metric menu bar visibility, alert thresholds, and history collection/retention — via the gear icon |
 | **System Accent Color** | Header badge and accent elements automatically follow your System Settings → General → Accent Color |
 | **Auto-start at login** | Registered as a `launchd` LaunchAgent — zero config required |
+
+---
+
+## History
+
+Click the chart icon in the panel header (or **Open History…** in Preferences) to see up to 30
+days of trends: a range selector (24h / 7d / 30d), CPU / GPU / Memory / Network / Wi-Fi tabs, summary
+tiles (average, peak, time above 80%, time recorded), a chart showing both the average and the
+peak per time window with a hover tooltip, a "Peak periods" list of your machine's busiest
+stretches, and — for 7 and 30 days — a weekday × hour heatmap for spotting patterns like "spikes
+weekdays 9–11am". Gaps — the machine asleep, or SysVitals not running — are shaded as "no data"
+rather than averaged in as idle time. The window refreshes itself every minute while it's open.
+
+History is stored locally in `~/Library/Application Support/SysVitals/` and never leaves your
+Mac. Preferences → History lets you disable collection, change how long detailed history is kept
+(7/14/31 days), export everything as CSV, or clear it.
 
 ---
 
@@ -64,7 +86,7 @@ Clicking it opens a clean dropdown panel:
 | macOS | **14.0 Sonoma or later** |
 | Architecture | Apple Silicon (arm64) or Intel (x86_64) |
 
-Building from source additionally requires Xcode Command Line Tools 15+. No third-party dependencies either way — Apple frameworks only.
+Building from source additionally requires Xcode Command Line Tools 15+ (running the unit tests needs full Xcode, which ships XCTest). No third-party dependencies either way — Apple frameworks only.
 
 ---
 
