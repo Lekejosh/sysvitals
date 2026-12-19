@@ -30,6 +30,48 @@ struct FanReading: Equatable {
     let rpm: Double
     let minRPM: Double?
     let maxRPM: Double?
+
+    var isStopped: Bool { rpm < 1 }
+
+    /// Spinning within 10% of the fan's minimum speed — the quietest it runs
+    /// short of stopping, and usually inaudible. (Fans don't hold exactly at
+    /// the minimum: the controller's target and the tachometer both wander a
+    /// little above it.)
+    var isAtMinimum: Bool {
+        guard !isStopped, let minRPM, minRPM > 0 else { return false }
+        return rpm <= minRPM * 1.1
+    }
+}
+
+/// How the panel describes the fans: "Off", "Min · 2,413 rpm", or "3,980 rpm".
+enum FanStatus {
+    /// Short text for the panel row, or nil on fanless Macs.
+    static func summary(_ fans: [FanReading]) -> String? {
+        guard !fans.isEmpty else { return nil }
+        let spinning = fans.filter { !$0.isStopped }
+        guard !spinning.isEmpty else { return "Off" }
+        let average = Format.rpm(spinning.map(\.rpm).reduce(0, +) / Double(spinning.count))
+        return spinning.allSatisfy(\.isAtMinimum) ? "Min · \(average)" : average
+    }
+
+    /// Tooltip with each fan's speed and what "Min" means.
+    static func detail(_ fans: [FanReading]) -> String {
+        guard !fans.isEmpty else { return "" }
+        var lines = fans.enumerated().map { index, fan in
+            "Fan \(index + 1): " + (fan.isStopped ? "off" : Format.rpm(fan.rpm))
+        }
+        let spinning = fans.filter { !$0.isStopped }
+        if !spinning.isEmpty, spinning.allSatisfy(\.isAtMinimum) {
+            let floor = spinning.compactMap(\.minRPM).min().map { " (\(Format.rpm($0)))" } ?? ""
+            lines.append("Running at minimum speed\(floor), the quietest they go short of stopping.")
+        } else if spinning.isEmpty {
+            lines.append("Stopped: the Mac is cool enough not to need them.")
+        }
+        if let max = fans.compactMap(\.maxRPM).max() {
+            lines.append("Maximum: \(Format.rpm(max))")
+        }
+        return lines.joined(separator: "\n")
+    }
 }
 
 final class SMCReader {
