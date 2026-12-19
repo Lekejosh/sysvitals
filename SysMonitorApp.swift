@@ -44,6 +44,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var popover:             NSPopover!
     private let monitor            = SystemMonitor()
     private let preferences        = Preferences.shared
+    private let updateChecker      = UpdateChecker()
+    private var markImage:           NSImage?
+    private var badgedMarkImage:     NSImage?
     private var notificationManager: NotificationManager?
     private var outsideClickMonitor: Any?
     private var cancellables        = Set<AnyCancellable>()
@@ -59,6 +62,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         subscribeToPreferences()
         notificationManager = NotificationManager(monitor: monitor, preferences: preferences)
         observeSleep()
+        subscribeToUpdates()
+        updateChecker.start()
     }
 
     func applicationWillTerminate(_ notification: Notification) {
@@ -90,14 +95,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
            let mark = NSImage(contentsOf: url) {
             mark.size = NSSize(width: 22, height: 16)
             mark.isTemplate = true
+            markImage = mark
+            badgedMarkImage = MenuBarMark.badged(mark)
             btn.image = mark
             btn.imagePosition = .imageLeft
         } else {
             // Fallback SF Symbol
             let cfg = NSImage.SymbolConfiguration(pointSize: 12, weight: .medium)
-            btn.image = NSImage(systemSymbolName: "waveform.path.ecg",
-                                accessibilityDescription: "SysVitals")?
-                            .withSymbolConfiguration(cfg)
+            let symbol = NSImage(systemSymbolName: "waveform.path.ecg",
+                                 accessibilityDescription: "SysVitals")?
+                             .withSymbolConfiguration(cfg)
+            markImage = symbol
+            badgedMarkImage = symbol.map(MenuBarMark.badged)
+            btn.image = symbol
             btn.imagePosition = .imageLeft
         }
 
@@ -114,6 +124,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func buildPopover() {
         let vc = NSHostingController(rootView: DropdownView(
             monitor: monitor,
+            updates: updateChecker,
             onPreferences: { [weak self] in self?.openPreferences() },
             onHistory: { [weak self] in self?.openHistory() }
         ))
@@ -123,6 +134,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         popover.contentViewController = vc
         popover.behavior    = .applicationDefined
         popover.animates    = true
+    }
+
+    // MARK: - Update badge
+
+    /// Puts a dot on the menu bar mark while a newer release is available
+    /// (and not skipped), so it's noticeable without opening the panel.
+    private func subscribeToUpdates() {
+        updateChecker.objectWillChange
+            .receive(on: RunLoop.main)   // objectWillChange fires before the new value is set
+            .sink { [weak self] in self?.refreshUpdateBadge() }
+            .store(in: &cancellables)
+        refreshUpdateBadge()
+    }
+
+    private func refreshUpdateBadge() {
+        guard let button = statusItem.button else { return }
+        let update = updateChecker.availableUpdate
+        button.image = update == nil ? markImage : badgedMarkImage
+        button.setAccessibilityLabel(update.map { "SysVitals — version \($0.version) available" } ?? "SysVitals")
+        button.toolTip = update.map { "SysVitals \($0.version) is available" }
     }
 
     // MARK: - Menu bar title
@@ -168,6 +199,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let hosting = NSHostingController(rootView: PreferencesView(
                 preferences: preferences,
                 historyRecorder: monitor.historyRecorder,
+                updates: updateChecker,
                 onOpenHistory: { [weak self] in self?.openHistory() }
             ))
             let window = NSWindow(contentViewController: hosting)

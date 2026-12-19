@@ -21,18 +21,23 @@
 
 import SwiftUI
 import AppKit
+import Combine
 
 // MARK: - Root
 
 struct DropdownView: View {
     @ObservedObject var monitor: SystemMonitor
     @ObservedObject var preferences: Preferences = .shared
+    var updates: UpdateChecker? = nil
     var onPreferences: () -> Void = {}
     var onHistory: () -> Void = {}
 
     static let width: CGFloat = 340
 
     @State private var contentHeight: CGFloat = 760
+    @State private var showUpdateCard = false
+    /// The newest version the card has already opened itself for.
+    @AppStorage("sv.update.announced") private var announcedVersion = ""
 
     /// Never taller than the screen: past that, the panel scrolls.
     private var maxHeight: CGFloat {
@@ -48,15 +53,33 @@ struct DropdownView: View {
         }
         .frame(width: Self.width, height: min(contentHeight, maxHeight))
         .onPreferenceChange(PanelHeightKey.self) { contentHeight = $0 }
+        .onAppear(perform: announceUpdateIfNew)
+        .onReceive(updates?.$latest.map { _ in () }.eraseToAnyPublisher()
+                   ?? Empty<Void, Never>().eraseToAnyPublisher()) { _ in
+            DispatchQueue.main.async(execute: announceUpdateIfNew)
+        }
+    }
+
+    /// The update card opens by itself once per new version; after that the
+    /// header icon (and the menu bar dot) are the reminder.
+    private func announceUpdateIfNew() {
+        guard let version = updates?.availableUpdate?.version, version != announcedVersion else { return }
+        announcedVersion = version
+        showUpdateCard = true
     }
 
     private var content: some View {
         VStack(alignment: .leading, spacing: 10) {
             HeaderView(bootTime: monitor.bootTime, loadAverage: monitor.loadAverage,
                        refreshInterval: preferences.refreshInterval,
+                       updates: updates, showUpdateCard: $showUpdateCard,
                        onPreferences: onPreferences, onHistory: onHistory)
                 .padding(.horizontal, 4)
                 .padding(.bottom, 2)
+
+            if showUpdateCard, let updates {
+                UpdateCard(updates: updates, isShown: $showUpdateCard)
+            }
 
             HStack(spacing: 8) {
                 StatTile(title: "CPU", color: Theme.cpu,
@@ -108,6 +131,8 @@ private struct HeaderView: View {
     let bootTime: Date?
     let loadAverage: [Double]
     let refreshInterval: Double
+    let updates: UpdateChecker?
+    @Binding var showUpdateCard: Bool
     let onPreferences: () -> Void
     let onHistory: () -> Void
 
@@ -137,6 +162,9 @@ private struct HeaderView: View {
 
             Spacer()
 
+            if let updates {
+                UpdateIconButton(updates: updates, showUpdateCard: $showUpdateCard)
+            }
             IconButton(symbol: "chart.xyaxis.line", help: "History…", action: onHistory)
             IconButton(symbol: "gearshape", help: "Preferences…", action: onPreferences)
         }
@@ -166,6 +194,103 @@ private struct AppBadge: View {
             }
         }
         .frame(width: 28, height: 28)
+    }
+}
+
+// MARK: - Update available
+
+/// Accent-colored download icon in the header, shown only while a newer
+/// release is available. Toggles the update card.
+private struct UpdateIconButton: View {
+    @ObservedObject var updates: UpdateChecker
+    @Binding var showUpdateCard: Bool
+    @State private var isHovered = false
+
+    var body: some View {
+        if let release = updates.availableUpdate {
+            Button {
+                withAnimation(.easeInOut(duration: 0.18)) { showUpdateCard.toggle() }
+            } label: {
+                Image(systemName: "arrow.down.circle.fill")
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(Color.accentColor)
+                    .frame(width: 26, height: 26)
+                    .background(Circle().fill(Color.accentColor.opacity(isHovered ? 0.18 : 0.1)))
+                    .contentShape(Circle())
+            }
+            .buttonStyle(.plain)
+            .onHover { isHovered = $0 }
+            .help("SysVitals \(release.version) is available")
+            .accessibilityLabel("Update available: version \(release.version)")
+        }
+    }
+}
+
+private struct UpdateCard: View {
+    @ObservedObject var updates: UpdateChecker
+    @Binding var isShown: Bool
+
+    private static let dateFormatter: DateFormatter = {
+        let f = DateFormatter(); f.dateStyle = .medium; f.timeStyle = .none; return f
+    }()
+
+    var body: some View {
+        if let release = updates.availableUpdate {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(alignment: .top, spacing: 8) {
+                    Image(systemName: "arrow.down.circle.fill")
+                        .font(.system(size: 18))
+                        .foregroundStyle(Color.accentColor)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("SysVitals \(release.version) is available")
+                            .font(.system(size: 12.5, weight: .semibold))
+                        Text(subtitle(release))
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer(minLength: 4)
+                    Button {
+                        withAnimation(.easeInOut(duration: 0.18)) { isShown = false }
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 9, weight: .bold))
+                            .foregroundStyle(.secondary)
+                            .frame(width: 18, height: 18)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .help("Hide — the icon in the header brings this back")
+                }
+                HStack(spacing: 8) {
+                    Button("Download") { NSWorkspace.shared.open(release.downloadURL ?? release.pageURL) }
+                        .buttonStyle(.borderedProminent)
+                    Button("Release Notes") { NSWorkspace.shared.open(release.pageURL) }
+                        .buttonStyle(.bordered)
+                    Spacer(minLength: 4)
+                    Button("Skip This Version") {
+                        updates.skip(release)
+                        isShown = false
+                    }
+                    .buttonStyle(.plain)
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(.secondary)
+                }
+                .controlSize(.small)
+            }
+            .padding(10)
+            .background(RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .fill(Color.accentColor.opacity(0.1)))
+            .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .strokeBorder(Color.accentColor.opacity(0.35), lineWidth: 1))
+            .transition(.opacity.combined(with: .move(edge: .top)))
+        }
+    }
+
+    private func subtitle(_ release: ReleaseInfo) -> String {
+        var parts: [String] = []
+        if let current = updates.currentVersion { parts.append("You have \(current)") }
+        if let date = release.publishedAt { parts.append("released \(Self.dateFormatter.string(from: date))") }
+        return parts.joined(separator: " · ")
     }
 }
 
