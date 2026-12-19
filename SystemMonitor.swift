@@ -446,7 +446,10 @@ final class SystemMonitor: ObservableObject {
             }
         }
         guard ok == KERN_SUCCESS else { return MemResult(pct: 0, usedGB: 0, totalGB: 0) }
-        let page  = Double(vm_page_size)
+        // host_statistics64 counts the kernel's pages. vm_page_size is the
+        // *process's* page size, which differs under Rosetta (4 KB vs the
+        // kernel's 16 KB on Apple Silicon) and would understate memory 4×.
+        let page  = Double(vm_kernel_page_size)
         let used  = (Double(s.active_count) + Double(s.wire_count) +
                      Double(s.compressor_page_count)) * page
         let total = Double(ProcessInfo.processInfo.physicalMemory)

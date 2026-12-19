@@ -112,7 +112,7 @@ Building from source additionally requires Xcode Command Line Tools 15+ (running
 
 ### Option A — Download the app (recommended)
 
-1. Grab the latest `SysVitals-*-macOS.zip` from [Releases](https://github.com/lekejosh/sysvitals/releases), unzip it, and drag `SysVitals.app` to `/Applications`.
+1. Grab the latest `SysVitals-*-macOS.zip` from [Releases](https://github.com/lekejosh/sysvitals/releases), unzip it, and drag `SysVitals.app` to `/Applications`. It's a universal app — the same download runs natively on Apple Silicon and Intel Macs.
 2. **First launch only** — this build is ad-hoc signed (no paid Apple Developer account behind it), so Gatekeeper will refuse to open it as downloaded. Clear the quarantine flag once:
    ```bash
    xattr -cr /Applications/SysVitals.app

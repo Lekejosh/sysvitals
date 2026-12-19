@@ -47,6 +47,8 @@ Versioning follows [Semantic Versioning](https://semver.org/).
   Preferences → Updates turns it off and has Check Now
 - Uptime and load average in the panel header, and an "Activity Monitor" shortcut in the footer
 - Live sparklines for Download and Upload alongside CPU, GPU, and Memory
+- The release download is now a universal app, running natively on both Apple Silicon and Intel
+  Macs (`./build.sh --release` builds both architectures and merges them)
 - Unit tests grew from 86 to 168
 
 ### Changed
