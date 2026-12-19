@@ -5,10 +5,17 @@
 //  Copyright © 2026 Adeleke Joshua A.
 //  Licensed under the MIT License. See LICENSE in the project root for details.
 //
-//  Polls CPU, Memory, Disk, Network, and Temperature on a configurable interval
-//  (see Preferences.refreshInterval, 2s by default). Cumulative network data
+//  Polls CPU, GPU, Memory, Disk, Network, sensors (temperatures, fans,
+//  power), battery, and — while the menu bar panel is open — the top
+//  processes, on a configurable interval (Preferences.refreshInterval, 2s by
+//  default). Cumulative network data
 //  (per-interface and per-SSID) is persisted in UserDefaults and survives app
 //  restarts until the user explicitly resets it.
+//
+//  Threading: every syscall and all accumulator state live on the private
+//  serial `fetchQueue`. Each tick computes a value snapshot there and hands
+//  only that snapshot to the main thread, where the @Published properties are
+//  set — main never reads fetchQueue state directly.
 //
 //  Required frameworks are declared once, in Package.swift's linkerSettings —
 //  not repeated here to avoid the two drifting out of sync.
@@ -16,45 +23,37 @@
 
 import Foundation
 import Darwin
-import IOKit
-import SystemConfiguration
 import CoreWLAN
 import CoreLocation
+import SystemConfiguration
 import Combine
 
 // MARK: - Public Models
 
 /// Cumulative data-usage record for one network interface.
 struct NetworkInterfaceData: Identifiable, Equatable {
-    let id    = UUID()
+    var id: String { name }
     let name:  String    // BSD name  — "en0", "utun1", …
     let label: String    // Friendly  — "Wi-Fi", "VPN", …
     var totalIn:  UInt64 // bytes downloaded since last reset
     var totalOut: UInt64 // bytes uploaded   since last reset
-
-    static func == (l: Self, r: Self) -> Bool {
-        l.name == r.name && l.totalIn == r.totalIn && l.totalOut == r.totalOut
-    }
+    var kind: InterfaceKind = .physical
 }
 
 /// Cumulative data-usage record for one Wi-Fi SSID.
 struct SSIDUsageRecord: Identifiable, Equatable {
-    let id       = UUID()
+    var id: String { ssid }
     let ssid:    String    // Network name e.g. "HomeWifi"
     var totalIn:  UInt64   // bytes downloaded while connected to this SSID
     var totalOut: UInt64   // bytes uploaded
     var lastSeen: Date     // last time traffic was recorded on this SSID
-
-    static func == (l: Self, r: Self) -> Bool {
-        l.ssid == r.ssid && l.totalIn == r.totalIn && l.totalOut == r.totalOut
-    }
 }
 
 // MARK: - SystemMonitor
 
 final class SystemMonitor: ObservableObject {
 
-    // ── Real-time metrics (updated every 2 s on main thread) ─────────────────
+    // ── Real-time metrics (main thread) ───────────────────────────────────────
     @Published var cpuUsage:       Double = 0.0   // 0–100 %
     @Published var memoryUsage:    Double = 0.0   // 0–100 %
     @Published var memoryUsedGB:   Double = 0.0
@@ -62,17 +61,45 @@ final class SystemMonitor: ObservableObject {
     @Published var diskUsage:      Double = 0.0   // 0–100 %
     @Published var diskUsedGB:     Double = 0.0
     @Published var diskTotalGB:    Double = 0.0
-    @Published var downloadSpeed:  String = "0 KB/s"
-    @Published var uploadSpeed:    String = "0 KB/s"
-    @Published var cpuTemperature: Double = 0.0   // °C via SMC (Intel only; 0 = unavailable)
-    /// Always-available qualitative thermal state from Apple's ProcessInfo API.
-    /// Works on all Macs including Apple Silicon where direct °C reading is locked.
+    @Published var downloadBytesPerSec: Double = 0
+    @Published var uploadBytesPerSec:   Double = 0
+    /// Average CPU core temperature in °C, or nil when this Mac exposes no
+    /// readable sensor.
+    @Published var cpuTemperature: Double? = nil
+    /// Always-available qualitative thermal state from ProcessInfo — the
+    /// system's own judgment of whether the machine is under thermal pressure.
     @Published var thermalState: ProcessInfo.ThermalState = .nominal
 
-    // ── Rolling history for sparklines (most recent last) ─────────────────────
-    @Published var cpuHistory:    [Double] = []
-    @Published var memoryHistory: [Double] = []
-    private let historyLimit = 60   // ~2 min at the default 2s refresh interval
+    // ── GPU ──────────────────────────────────────────────────────────────────
+    /// 0–100 %, or nil when no GPU statistics are available (e.g. in a VM).
+    @Published var gpuUsage:         Double? = nil
+    @Published var gpuMemoryUsedGB:  Double? = nil
+    @Published var gpuTemperature:   Double? = nil
+
+    // ── More vitals ──────────────────────────────────────────────────────────
+    @Published var memoryPressure:   MemoryPressure = .normal
+    @Published var swapUsedBytes:    UInt64 = 0
+    @Published var diskReadBytesPerSec:  Double = 0
+    @Published var diskWriteBytesPerSec: Double = 0
+    /// One reading per fan; empty on fanless Macs.
+    @Published var fans:             [FanReading] = []
+    /// Total system power draw in watts (Apple Silicon), or nil.
+    @Published var systemPowerWatts: Double? = nil
+    /// nil on Macs without a battery.
+    @Published var battery:          BatteryInfo? = nil
+    /// 1-, 5-, 15-minute load averages.
+    @Published var loadAverage:      [Double] = []
+    @Published var bootTime:         Date? = nil
+    /// Updated only while the panel is open (see `setPanelVisible`).
+    @Published var topProcesses:     [ProcessUsage] = []
+
+    // ── Rolling history for the panel's mini charts (most recent last) ───────
+    @Published var cpuHistory:      [Double] = []
+    @Published var gpuHistory:      [Double] = []
+    @Published var memoryHistory:   [Double] = []
+    @Published var downloadHistory: [Double] = []   // bytes/sec
+    @Published var uploadHistory:   [Double] = []   // bytes/sec
+    static let historyCapacity = 60                 // ~2 min at the default 2s refresh
 
     // ── Cumulative data usage (persisted via UserDefaults) ────────────────────
     @Published var totalDataIn:       UInt64 = 0
@@ -86,45 +113,60 @@ final class SystemMonitor: ObservableObject {
     /// Cumulative per-SSID data usage, sorted by total bytes descending.
     @Published var ssidUsageRecords:  [SSIDUsageRecord] = []
 
+    /// Fires on main once per tick, after every property above has been
+    /// updated — subscribe here instead of combining several @Published
+    /// streams, which fire once per property with half-updated values.
+    let didUpdate = PassthroughSubject<Void, Never>()
+
+    /// Number of logical CPUs, for display.
+    let cpuCoreCount = ProcessInfo.processInfo.activeProcessorCount
+
+    /// Long-term history (SQLite-backed). Owns its own queue — recording a
+    /// sample is fire-and-forget from fetchQueue's perspective.
+    let historyRecorder: HistoryRecorder
+
     // MARK: Private — fetchQueue-only state
 
-    private var timer:     Timer?
+    private var timer: Timer?
     private var currentInterval: TimeInterval = 2.0
     private let fetchQueue = DispatchQueue(label: "com.sysvitals.fetch", qos: .utility)
 
-    // CPU
     private var previousCPUInfo: [Int32] = []
 
-    // Network — realtime
-    private struct RawStats { var bytesIn: UInt64; var bytesOut: UInt64 }
-    private var previousNetStats: RawStats?
-    private var previousNetTime:  Date?
+    private var previousIfaceRaw: [String: (bytesIn: UInt64, bytesOut: UInt64)] = [:]
+    private var previousNetTime: Date?
+    private var ifaceKinds: [String: InterfaceKind] = [:]
 
-    // Network — per-interface raw kernel counters (for delta)
-    private var previousIfaceRaw: [String: RawStats] = [:]
-
-    // Network — cumulative accumulators (written on fetchQueue, read on main)
     private var accIn:    UInt64 = 0
     private var accOut:   UInt64 = 0
     private var ifaceAccIn:  [String: UInt64] = [:]
     private var ifaceAccOut: [String: UInt64] = [:]
     private var privateResetDate: Date = Date()
+    private var lastPersist: Date = .distantPast
+    private static let persistInterval: TimeInterval = 30
 
-    // Temperature
+    private var lastDisk: DiskResult = DiskResult(pct: 0, usedGB: 0, totalGB: 0)
+    private var lastDiskRead: Date = .distantPast
+    private static let diskInterval: TimeInterval = 30
+
     private let smc = SMCReader()
 
-    // Interface display-name cache (built once on init)
+    private var previousDiskIO: (read: UInt64, write: UInt64, time: Date)?
+    private var lastBattery: BatteryInfo?
+    private var lastBatteryRead: Date = .distantPast
+    private static let batteryInterval: TimeInterval = 10
+
+    private let processSampler = ProcessSampler()
+    private var panelVisible = false
+    static let topProcessCount = 5
+
     private var ifaceNames: [String: String] = [:]
 
-    // Wi-Fi — CoreWLAN client for SSID lookup
     // CWInterface.ssid() returns nil unless the process is authorized for
-    // Location Services (macOS 10.15+ privacy gate on Wi-Fi info), so we
-    // request that authorization once at launch.
+    // Location Services (macOS 10.15+ privacy gate on Wi-Fi info), so
+    // authorization is requested once when monitoring starts.
     private let wifiClient = CWWiFiClient.shared()
-    private let locationAuthorizer = WifiLocationAuthorizer()
-    // BSD interface name for the primary Wi-Fi adapter (e.g. "en0")
-    private var wifiIfaceName: String? = nil
-    // Per-SSID cumulative accumulators
+    private var locationAuthorizer: WifiLocationAuthorizer?
     private var ssidAccIn:   [String: UInt64] = [:]
     private var ssidAccOut:  [String: UInt64] = [:]
     private var ssidSeen:    [String: Date]   = [:]
@@ -136,7 +178,6 @@ final class SystemMonitor: ObservableObject {
         static let resetDate = "sv.resetDate"
         static let ifaceIn   = "sv.ifaceIn"
         static let ifaceOut  = "sv.ifaceOut"
-        // SSID keys
         static let ssidIn    = "sv.ssidIn"
         static let ssidOut   = "sv.ssidOut"
         static let ssidSeen  = "sv.ssidSeen"
@@ -144,11 +185,15 @@ final class SystemMonitor: ObservableObject {
 
     // MARK: - Lifecycle
 
-    init() {
+    /// - Parameters:
+    ///   - historyRecorder: where per-tick samples are recorded for long-term history.
+    ///   - startImmediately: pass false for previews/snapshots — nothing is
+    ///     polled, persisted, or authorized until `startMonitoring()`.
+    init(historyRecorder: HistoryRecorder = HistoryRecorder(), startImmediately: Bool = true) {
+        self.historyRecorder = historyRecorder
         loadDefaults()
         cacheIfaceNames()
-        cacheWifiInterfaceName()
-        startMonitoring()
+        if startImmediately { startMonitoring() }
     }
 
     deinit { stopMonitoring() }
@@ -156,16 +201,26 @@ final class SystemMonitor: ObservableObject {
     // MARK: - Public API
 
     func startMonitoring() {
+        if locationAuthorizer == nil { locationAuthorizer = WifiLocationAuthorizer() }
         fetchAll()
-        timer = Timer.scheduledTimer(withTimeInterval: currentInterval, repeats: true) { [weak self] _ in
+        let timer = Timer(timeInterval: currentInterval, repeats: true) { [weak self] _ in
             self?.fetchAll()
         }
-        RunLoop.main.add(timer!, forMode: .common)
+        timer.tolerance = currentInterval * 0.1
+        RunLoop.main.add(timer, forMode: .common)
+        self.timer = timer
     }
 
     func stopMonitoring() {
         timer?.invalidate()
         timer = nil
+    }
+
+    /// Closes and persists the open history bucket and the data-usage
+    /// counters. Called on app termination and system sleep — see AppDelegate.
+    func flushNow() {
+        historyRecorder.flushNow()
+        fetchQueue.sync { persistDefaults() }
     }
 
     /// Reschedules the polling timer at a new interval (e.g. from a settings change).
@@ -176,6 +231,18 @@ final class SystemMonitor: ObservableObject {
         guard timer != nil else { return }   // not started yet — startMonitoring() will pick it up
         stopMonitoring()
         startMonitoring()
+    }
+
+    /// Per-process sampling costs a few milliseconds per tick, so it only runs
+    /// while the panel is on screen. Opening the panel takes a baseline right
+    /// away so the list fills in on the next tick.
+    func setPanelVisible(_ visible: Bool) {
+        fetchQueue.async { [weak self] in
+            guard let self, self.panelVisible != visible else { return }
+            self.panelVisible = visible
+            self.processSampler.reset()
+            if visible { _ = self.processSampler.sample(limit: Self.topProcessCount) }
+        }
     }
 
     /// Zeros all cumulative counters and persists the new baseline immediately.
@@ -198,42 +265,114 @@ final class SystemMonitor: ObservableObject {
         }
     }
 
-    // MARK: - Dispatch
+    // MARK: - Tick
+
+    private struct TickSnapshot {
+        let cpu: Double
+        let gpu: GPUSample?
+        let gpuTemperature: Double?
+        let mem: MemResult
+        let pressure: MemoryPressure?
+        let swapUsed: UInt64?
+        let disk: DiskResult
+        let diskIO: (read: Double, write: Double)
+        let net: NetResult
+        let temperature: Double?
+        let fans: [FanReading]
+        let power: Double?
+        let battery: BatteryInfo?
+        let load: [Double]
+        let processes: [ProcessUsage]?
+        let totalIn: UInt64
+        let totalOut: UInt64
+        let resetDate: Date
+        let interfaces: [NetworkInterfaceData]
+        let ssids: [SSIDUsageRecord]
+        let currentSSID: String?
+    }
 
     private func fetchAll() {
         fetchQueue.async { [weak self] in
             guard let self = self else { return }
+            let now = Date()
 
-            let cpu    = self.fetchCPU()
-            let mem    = self.fetchMemory()
-            let disk   = self.fetchDisk()
-            let net    = self.fetchNetwork()
-            let temp   = self.smc.readCPUTemperature() ?? 0.0
-            let ifaces = self.buildIfaceList()
-            let ssids  = self.buildSSIDList()
-            let ssid   = self.wifiClient.interface()?.ssid()
-            // thermalState must be read on the main thread per Apple docs,
-            // so we capture it there rather than on fetchQueue.
+            let wifi = self.wifiClient.interface()
+            let ssid = wifi?.ssid()
+            let cpu  = self.fetchCPU()
+            let mem  = self.fetchMemory()
+            let disk = self.fetchDiskThrottled(now: now)
+            let net  = self.fetchNetwork(now: now, wifiInterface: wifi?.interfaceName, ssid: ssid)
+            let temp = self.smc.readCPUTemperature()
+            let gpu  = GPUReader.read()
+            let diskIO = self.fetchDiskIO(now: now)
+            let battery = self.fetchBatteryThrottled(now: now)
+            let processes = self.panelVisible ? self.processSampler.sample(limit: Self.topProcessCount) : nil
 
-            DispatchQueue.main.async {
-                self.cpuUsage        = cpu
-                self.memoryUsage     = mem.pct;  self.memoryUsedGB  = mem.usedGB
-                self.memoryTotalGB   = mem.totalGB
-                self.cpuHistory    = Support.appendCapped(cpu,     to: self.cpuHistory,    maxCount: self.historyLimit)
-                self.memoryHistory = Support.appendCapped(mem.pct, to: self.memoryHistory, maxCount: self.historyLimit)
-                self.diskUsage       = disk.pct; self.diskUsedGB    = disk.usedGB
-                self.diskTotalGB     = disk.totalGB
-                self.downloadSpeed   = net.dl;   self.uploadSpeed   = net.ul
-                self.cpuTemperature  = temp
-                self.thermalState    = ProcessInfo.processInfo.thermalState
-                self.totalDataIn     = self.accIn
-                self.totalDataOut    = self.accOut
-                self.dataResetDate   = self.privateResetDate
-                self.networkInterfaces = ifaces
-                self.ssidUsageRecords  = ssids
-                self.currentSSID       = ssid
+            if now.timeIntervalSince(self.lastPersist) >= Self.persistInterval {
+                self.persistDefaults()
             }
+
+            self.historyRecorder.record(
+                cpu: cpu, gpu: gpu?.utilization, memory: mem.pct, disk: disk.pct,
+                downBytes: net.deltaIn, upBytes: net.deltaOut, elapsedSeconds: net.elapsed,
+                ssid: net.ssid, ssidDownBytes: net.ssidDeltaIn, ssidUpBytes: net.ssidDeltaOut,
+                at: now)
+
+            let snapshot = TickSnapshot(
+                cpu: cpu, gpu: gpu, gpuTemperature: self.smc.readGPUTemperature(),
+                mem: mem, pressure: MemoryPressure.read(), swapUsed: SystemInfo.swapUsedBytes(),
+                disk: disk, diskIO: diskIO, net: net, temperature: temp,
+                fans: self.smc.readFans(), power: self.smc.readSystemPower(), battery: battery,
+                load: SystemInfo.loadAverage(), processes: processes,
+                totalIn: self.accIn, totalOut: self.accOut, resetDate: self.privateResetDate,
+                interfaces: self.buildIfaceList(), ssids: self.buildSSIDList(), currentSSID: ssid)
+
+            DispatchQueue.main.async { self.apply(snapshot) }
         }
+    }
+
+    /// Main thread only.
+    private func apply(_ s: TickSnapshot) {
+        let cap = Self.historyCapacity
+        cpuUsage        = s.cpu
+        gpuUsage        = s.gpu?.utilization
+        gpuMemoryUsedGB = s.gpu?.memoryInUseBytes.map { Double($0) / 1_073_741_824 }
+        gpuTemperature  = s.gpuTemperature
+        if let gpu = s.gpu {
+            gpuHistory  = Support.appendCapped(gpu.utilization, to: gpuHistory, maxCount: cap)
+        }
+        memoryUsage     = s.mem.pct
+        if let pressure = s.pressure { memoryPressure = pressure }
+        if let swap = s.swapUsed { swapUsedBytes = swap }
+        diskReadBytesPerSec  = s.diskIO.read
+        diskWriteBytesPerSec = s.diskIO.write
+        fans             = s.fans
+        systemPowerWatts = s.power
+        battery          = s.battery
+        loadAverage      = s.load
+        if bootTime == nil { bootTime = SystemInfo.bootTime() }
+        if let processes = s.processes { topProcesses = processes }
+        memoryUsedGB    = s.mem.usedGB
+        memoryTotalGB   = s.mem.totalGB
+        diskUsage       = s.disk.pct
+        diskUsedGB      = s.disk.usedGB
+        diskTotalGB     = s.disk.totalGB
+        downloadBytesPerSec = s.net.downBps
+        uploadBytesPerSec   = s.net.upBps
+        cpuHistory      = Support.appendCapped(s.cpu,         to: cpuHistory,      maxCount: cap)
+        memoryHistory   = Support.appendCapped(s.mem.pct,     to: memoryHistory,   maxCount: cap)
+        downloadHistory = Support.appendCapped(s.net.downBps, to: downloadHistory, maxCount: cap)
+        uploadHistory   = Support.appendCapped(s.net.upBps,   to: uploadHistory,   maxCount: cap)
+        cpuTemperature  = s.temperature
+        // thermalState must be read on the main thread per Apple docs.
+        thermalState    = ProcessInfo.processInfo.thermalState
+        totalDataIn     = s.totalIn
+        totalDataOut    = s.totalOut
+        dataResetDate   = s.resetDate
+        networkInterfaces = s.interfaces
+        ssidUsageRecords  = s.ssids
+        currentSSID       = s.currentSSID
+        didUpdate.send()
     }
 
     // MARK: - CPU  (host_processor_info delta)
@@ -266,6 +405,11 @@ final class SystemMonitor: ObservableObject {
     /// Pure delta computation, factored out of `fetchCPU` so it can be unit-tested
     /// without a live `host_processor_info` call. `current`/`previous` are flat
     /// arrays laid out as `cores * states`, per-core CPU_STATE_* counters.
+    ///
+    /// The kernel's tick counters are unsigned 32-bit values handed back as
+    /// `Int32`, so they go negative after 2³¹ ticks (~248 days of one core's
+    /// idle time) and wrap after 2³². Deltas are therefore taken with wrapping
+    /// unsigned arithmetic — plain `Int32` subtraction would trap.
     static func cpuUsagePercent(current: [Int32], previous: [Int32],
                                 cores: Int, states: Int) -> Double {
         guard cores > 0 else { return 0 }
@@ -274,10 +418,10 @@ final class SystemMonitor: ObservableObject {
         for c in 0..<cores {
             let b = states * c
             func d(_ s: Int32) -> Double {
-                let cur = current[b + Int(s)]
-                return previous.count > b + Int(s)
-                    ? Double(cur - previous[b + Int(s)])
-                    : Double(cur)
+                let i = b + Int(s)
+                let cur = UInt32(bitPattern: current[i])
+                guard previous.count > i else { return Double(cur) }
+                return Double(cur &- UInt32(bitPattern: previous[i]))
             }
             let user = d(CPU_STATE_USER), sys = d(CPU_STATE_SYSTEM)
             let idle = d(CPU_STATE_IDLE), nice = d(CPU_STATE_NICE)
@@ -311,11 +455,35 @@ final class SystemMonitor: ObservableObject {
                          totalGB: total / 1_073_741_824)
     }
 
-    // MARK: - Disk  (statfs)
+    // MARK: - Disk
 
     private struct DiskResult { let pct, usedGB, totalGB: Double }
 
+    /// Disk usage changes slowly and the "important usage" capacity query can
+    /// take a few milliseconds, so it's refreshed every 30s rather than every tick.
+    private func fetchDiskThrottled(now: Date) -> DiskResult {
+        if now.timeIntervalSince(lastDiskRead) >= Self.diskInterval {
+            lastDisk = fetchDisk()
+            lastDiskRead = now
+        }
+        return lastDisk
+    }
+
+    /// Used space as Finder reports it: available capacity includes purgeable
+    /// space (local snapshots, caches macOS can reclaim on demand), so the
+    /// panel agrees with Finder rather than reading fuller than it is.
     private func fetchDisk() -> DiskResult {
+        let root = URL(fileURLWithPath: "/")
+        if let values = try? root.resourceValues(forKeys: [.volumeTotalCapacityKey,
+                                                           .volumeAvailableCapacityForImportantUsageKey]),
+           let total = values.volumeTotalCapacity, total > 0,
+           let available = values.volumeAvailableCapacityForImportantUsage {
+            let totalD = Double(total)
+            let used = max(totalD - Double(available), 0)
+            return DiskResult(pct: min(used / totalD * 100, 100),
+                              usedGB: used / 1_000_000_000, totalGB: totalD / 1_000_000_000)
+        }
+
         var st = statfs()
         guard statfs("/", &st) == 0 else { return DiskResult(pct: 0, usedGB: 0, totalGB: 0) }
         let bs    = Double(st.f_bsize)
@@ -323,79 +491,127 @@ final class SystemMonitor: ObservableObject {
         let used  = total - Double(st.f_bavail) * bs
         guard total > 0 else { return DiskResult(pct: 0, usedGB: 0, totalGB: 0) }
         return DiskResult(pct: used / total * 100,
-                          usedGB: used / 1_073_741_824,
-                          totalGB: total / 1_073_741_824)
+                          usedGB: used / 1_000_000_000,
+                          totalGB: total / 1_000_000_000)
     }
 
-    // MARK: - Network  (getifaddrs)
+    // MARK: - Disk activity & battery
 
-    private struct NetResult { let dl, ul: String }
+    /// Read/write speed from cumulative block-storage counters. The first
+    /// tick (no baseline) and counter resets read as 0.
+    private func fetchDiskIO(now: Date) -> (read: Double, write: Double) {
+        guard let totals = SystemInfo.diskIOTotals() else { return (0, 0) }
+        defer { previousDiskIO = (totals.read, totals.write, now) }
+        guard let previous = previousDiskIO else { return (0, 0) }
+        let elapsed = now.timeIntervalSince(previous.time)
+        guard elapsed > 0 else { return (0, 0) }
+        return (Double(Self.networkDelta(current: totals.read, previous: previous.read)) / elapsed,
+                Double(Self.networkDelta(current: totals.write, previous: previous.write)) / elapsed)
+    }
 
-    private func fetchNetwork() -> NetResult {
-        var ptr: UnsafeMutablePointer<ifaddrs>?
-        guard getifaddrs(&ptr) == 0 else { return NetResult(dl: "0 KB/s", ul: "0 KB/s") }
-        defer { freeifaddrs(ptr) }
-
-        var totalIn:  UInt64 = 0
-        var totalOut: UInt64 = 0
-        var snap: [String: RawStats] = [:]
-
-        var cur = ptr
-        while let node = cur {
-            let iface = node.pointee
-            defer { cur = iface.ifa_next }
-            let name = String(cString: iface.ifa_name)
-            guard name != "lo0",
-                  let sa = iface.ifa_addr, sa.pointee.sa_family == UInt8(AF_LINK),
-                  let d  = iface.ifa_data?.assumingMemoryBound(to: if_data.self)
-            else { continue }
-            let ib = UInt64(d.pointee.ifi_ibytes)
-            let ob = UInt64(d.pointee.ifi_obytes)
-            totalIn  += ib;  totalOut += ob
-            snap[name] = RawStats(bytesIn: ib, bytesOut: ob)
+    /// Battery state changes slowly; reading it every 10s is plenty.
+    private func fetchBatteryThrottled(now: Date) -> BatteryInfo? {
+        if now.timeIntervalSince(lastBatteryRead) >= Self.batteryInterval {
+            lastBattery = BatteryReader.read()
+            lastBatteryRead = now
         }
+        return lastBattery
+    }
 
-        let now = Date()
+    // MARK: - Network  (64-bit counters via NetworkCounters)
 
-        // ── Accumulate per-interface deltas ──────────────────────────────────
-        // Also track per-SSID usage: attribute the primary Wi-Fi interface
-        // traffic to whichever SSID is currently active.
-        let activeSsid: String? = wifiClient.interface()?.ssid()
+    private struct NetResult {
+        var downBps: Double = 0
+        var upBps:   Double = 0
+        // Raw deltas for this poll tick, handed to HistoryRecorder.
+        var deltaIn:     UInt64 = 0
+        var deltaOut:    UInt64 = 0
+        var elapsed:     Double = 0
+        var ssid:        String? = nil
+        var ssidDeltaIn:  UInt64 = 0
+        var ssidDeltaOut: UInt64 = 0
+    }
 
-        for (name, s) in snap {
-            guard let p = previousIfaceRaw[name] else { continue }
-            let dIn  = s.bytesIn  >= p.bytesIn  ? s.bytesIn  - p.bytesIn  : 0
-            let dOut = s.bytesOut >= p.bytesOut ? s.bytesOut - p.bytesOut : 0
-            if dIn > 0  { ifaceAccIn[name]  = (ifaceAccIn[name]  ?? 0) + dIn  }
-            if dOut > 0 { ifaceAccOut[name] = (ifaceAccOut[name] ?? 0) + dOut }
+    /// Pure delta computation guarding against counter resets (interface
+    /// down/up, reboot): a decrease never produces a negative or huge delta,
+    /// only ever 0. With 64-bit counters a decrease can only mean a reset.
+    static func networkDelta(current: UInt64, previous: UInt64) -> UInt64 {
+        current >= previous ? current - previous : 0
+    }
 
-            // If this is the Wi-Fi interface and we know the SSID, accumulate
-            if let ssid = activeSsid, name == (wifiIfaceName ?? "en0") {
-                if dIn  > 0 { ssidAccIn[ssid]  = (ssidAccIn[ssid]  ?? 0) + dIn  }
-                if dOut > 0 { ssidAccOut[ssid] = (ssidAccOut[ssid] ?? 0) + dOut }
-                if dIn > 0 || dOut > 0 { ssidSeen[ssid] = now }
+    /// Per-interface (in, out) deltas between two raw-counter snapshots,
+    /// applying `networkDelta`'s reset guard to each. An interface with no
+    /// baseline in `previous` (new since last poll) or absent from `current`
+    /// (disappeared — down, removed, VPN dropped) is simply skipped: never
+    /// crashes, never contributes a spurious delta.
+    static func interfaceDeltas(current: [String: (bytesIn: UInt64, bytesOut: UInt64)],
+                                previous: [String: (bytesIn: UInt64, bytesOut: UInt64)])
+        -> [String: (bytesIn: UInt64, bytesOut: UInt64)] {
+        var result: [String: (bytesIn: UInt64, bytesOut: UInt64)] = [:]
+        for (name, cur) in current {
+            guard let prev = previous[name] else { continue }
+            result[name] = (networkDelta(current: cur.bytesIn, previous: prev.bytesIn),
+                            networkDelta(current: cur.bytesOut, previous: prev.bytesOut))
+        }
+        return result
+    }
+
+    /// Sums per-interface deltas over the interfaces that carry real traffic,
+    /// so a VPN tunnel's bytes aren't counted a second time on top of the
+    /// physical interface underneath it. Interfaces missing from `kinds` are
+    /// excluded.
+    static func physicalTotals(deltas: [String: (bytesIn: UInt64, bytesOut: UInt64)],
+                               kinds: [String: InterfaceKind]) -> (bytesIn: UInt64, bytesOut: UInt64) {
+        var totalIn: UInt64 = 0, totalOut: UInt64 = 0
+        for (name, d) in deltas where kinds[name]?.countsTowardTotals == true {
+            totalIn  &+= d.bytesIn
+            totalOut &+= d.bytesOut
+        }
+        return (totalIn, totalOut)
+    }
+
+    private func fetchNetwork(now: Date, wifiInterface: String?, ssid: String?) -> NetResult {
+        let counters = NetworkCounters.read()
+        var snapshot: [String: (bytesIn: UInt64, bytesOut: UInt64)] = [:]
+        for c in counters {
+            snapshot[c.name] = (c.bytesIn, c.bytesOut)
+            if ifaceKinds[c.name] == nil {
+                ifaceKinds[c.name] = InterfaceKind.classify(name: c.name, type: c.type)
             }
         }
-        previousIfaceRaw = snap
 
-        // ── Compute speed ────────────────────────────────────────────────────
-        let totalSnap = RawStats(bytesIn: totalIn, bytesOut: totalOut)
-        guard let prev = previousNetStats, let prevTime = previousNetTime else {
-            previousNetStats = totalSnap;  previousNetTime = now
-            return NetResult(dl: "0 KB/s", ul: "0 KB/s")
+        let deltas = Self.interfaceDeltas(current: snapshot, previous: previousIfaceRaw)
+        previousIfaceRaw = snapshot
+
+        // Per-interface accumulation (every kind except loopback is listed).
+        for (name, d) in deltas where ifaceKinds[name] != .loopback {
+            if d.bytesIn  > 0 { ifaceAccIn[name,  default: 0] &+= d.bytesIn }
+            if d.bytesOut > 0 { ifaceAccOut[name, default: 0] &+= d.bytesOut }
         }
+
+        // Per-SSID usage: attribute the Wi-Fi interface's traffic to the
+        // network it's currently joined to.
+        let wifiName = wifiInterface ?? "en0"
+        let wifiDelta = deltas[wifiName] ?? (0, 0)
+        if let ssid = ssid {
+            if wifiDelta.bytesIn  > 0 { ssidAccIn[ssid,  default: 0] &+= wifiDelta.bytesIn }
+            if wifiDelta.bytesOut > 0 { ssidAccOut[ssid, default: 0] &+= wifiDelta.bytesOut }
+            if wifiDelta.bytesIn > 0 || wifiDelta.bytesOut > 0 { ssidSeen[ssid] = now }
+        }
+
+        let totals = Self.physicalTotals(deltas: deltas, kinds: ifaceKinds)
+        accIn  &+= totals.bytesIn
+        accOut &+= totals.bytesOut
+
+        defer { previousNetTime = now }
+        guard let prevTime = previousNetTime else { return NetResult() }
         let elapsed = now.timeIntervalSince(prevTime)
-        guard elapsed > 0 else { return NetResult(dl: "0 KB/s", ul: "0 KB/s") }
+        guard elapsed > 0 else { return NetResult() }
 
-        let dIn  = totalIn  >= prev.bytesIn  ? totalIn  - prev.bytesIn  : 0
-        let dOut = totalOut >= prev.bytesOut ? totalOut - prev.bytesOut : 0
-
-        accIn  += dIn;  accOut += dOut
-        previousNetStats = totalSnap;  previousNetTime = now
-        persistDefaults()
-
-        return NetResult(dl: Self.fmtBps(Double(dIn)  / elapsed),
-                         ul: Self.fmtBps(Double(dOut) / elapsed))
+        return NetResult(downBps: Double(totals.bytesIn) / elapsed,
+                         upBps: Double(totals.bytesOut) / elapsed,
+                         deltaIn: totals.bytesIn, deltaOut: totals.bytesOut, elapsed: elapsed,
+                         ssid: ssid, ssidDeltaIn: wifiDelta.bytesIn, ssidDeltaOut: wifiDelta.bytesOut)
     }
 
     // MARK: - Helpers
@@ -407,10 +623,18 @@ final class SystemMonitor: ObservableObject {
                 let i = ifaceAccIn[k] ?? 0
                 let o = ifaceAccOut[k] ?? 0
                 guard i > 0 || o > 0 else { return nil }
-                return NetworkInterfaceData(name: k, label: ifaceNames[k] ?? k,
-                                            totalIn: i, totalOut: o)
+                return NetworkInterfaceData(name: k, label: ifaceNames[k] ?? Self.fallbackLabel(k),
+                                            totalIn: i, totalOut: o,
+                                            kind: ifaceKinds[k] ?? InterfaceKind.classify(name: k, type: 0))
             }
             .sorted { ($0.totalIn + $0.totalOut) > ($1.totalIn + $1.totalOut) }
+    }
+
+    private static func fallbackLabel(_ bsdName: String) -> String {
+        if bsdName.hasPrefix("utun") || bsdName.hasPrefix("ipsec") { return "VPN (\(bsdName))" }
+        if bsdName.hasPrefix("awdl") { return "AirDrop (\(bsdName))" }
+        if bsdName.hasPrefix("llw") { return "Low-latency Wi-Fi (\(bsdName))" }
+        return bsdName
     }
 
     private func buildSSIDList() -> [SSIDUsageRecord] {
@@ -437,11 +661,6 @@ final class SystemMonitor: ObservableObject {
         }
     }
 
-    /// Cache the BSD name of the primary Wi-Fi interface once at startup.
-    private func cacheWifiInterfaceName() {
-        wifiIfaceName = wifiClient.interface()?.interfaceName
-    }
-
     private func loadDefaults() {
         let ud = UserDefaults.standard
         accIn  = UInt64(ud.double(forKey: DK.totalIn))
@@ -449,7 +668,6 @@ final class SystemMonitor: ObservableObject {
         privateResetDate = (ud.object(forKey: DK.resetDate) as? Date) ?? Date()
         if let d = ud.dictionary(forKey: DK.ifaceIn)  as? [String: Double] { ifaceAccIn  = d.mapValues { UInt64($0) } }
         if let d = ud.dictionary(forKey: DK.ifaceOut) as? [String: Double] { ifaceAccOut = d.mapValues { UInt64($0) } }
-        // SSID data
         if let d = ud.dictionary(forKey: DK.ssidIn)  as? [String: Double] { ssidAccIn  = d.mapValues { UInt64($0) } }
         if let d = ud.dictionary(forKey: DK.ssidOut) as? [String: Double] { ssidAccOut = d.mapValues { UInt64($0) } }
         if let d = ud.dictionary(forKey: DK.ssidSeen) as? [String: Double] {
@@ -459,6 +677,7 @@ final class SystemMonitor: ObservableObject {
         dataResetDate = privateResetDate
     }
 
+    /// fetchQueue only.
     private func persistDefaults() {
         let ud = UserDefaults.standard
         ud.set(Double(accIn),  forKey: DK.totalIn)
@@ -466,26 +685,30 @@ final class SystemMonitor: ObservableObject {
         ud.set(privateResetDate, forKey: DK.resetDate)
         ud.set(ifaceAccIn.mapValues  { Double($0) }, forKey: DK.ifaceIn)
         ud.set(ifaceAccOut.mapValues { Double($0) }, forKey: DK.ifaceOut)
-        // SSID data
         ud.set(ssidAccIn.mapValues  { Double($0) },         forKey: DK.ssidIn)
         ud.set(ssidAccOut.mapValues { Double($0) },         forKey: DK.ssidOut)
         ud.set(ssidSeen.mapValues   { $0.timeIntervalSince1970 }, forKey: DK.ssidSeen)
+        lastPersist = Date()
     }
+
+    // MARK: - Formatting (kept here for API stability; see Format in Theme.swift)
 
     static func fmtBps(_ bps: Double) -> String {
-        let k = bps / 1_024
-        return k < 1_024 ? String(format: "%.1f KB/s", max(k, 0))
-                         : String(format: "%.2f MB/s", k / 1_024)
+        let k = max(bps, 0) / 1_024
+        if k < 1_024 { return String(format: "%.1f KB/s", k) }
+        let m = k / 1_024
+        if m < 1_024 { return String(format: "%.2f MB/s", m) }
+        return String(format: "%.2f GB/s", m / 1_024)
     }
-
-    // MARK: - Public formatting helper
 
     static func formatBytes(_ bytes: UInt64) -> String {
         let kb = Double(bytes) / 1_024
         if kb < 1_024 { return String(format: "%.1f KB", kb) }
         let mb = kb / 1_024
         if mb < 1_024 { return String(format: "%.1f MB", mb) }
-        return String(format: "%.2f GB", mb / 1_024)
+        let gb = mb / 1_024
+        if gb < 1_024 { return String(format: "%.2f GB", gb) }
+        return String(format: "%.2f TB", gb / 1_024)
     }
 }
 
@@ -506,136 +729,5 @@ private final class WifiLocationAuthorizer: NSObject, CLLocationManagerDelegate 
         if manager.authorizationStatus == .notDetermined {
             manager.requestWhenInUseAuthorization()
         }
-    }
-}
-
-// MARK: - SMC Temperature Reader
-//
-// Reads CPU temperature via the AppleSMC IOKit user-client.
-// The Params struct is laid out to exactly match the 80-byte kernel SMC struct
-// (verified field-by-field with explicit padding).  vm_size_t calculation is
-// not needed here because IOKit manages its own buffers.
-
-final class SMCReader {
-
-    // 80-byte flat struct mirroring SMCParamStruct in the AppleSMC driver.
-    // All padding fields are explicit so Swift's sequential layout is
-    // identical to the C struct layout.
-    private struct Params {             // offset  size
-        var key:              UInt32 = 0  //  0       4
-        var versMajor:        UInt8  = 0  //  4       1
-        var versMinor:        UInt8  = 0  //  5       1
-        var versBuild:        UInt8  = 0  //  6       1
-        var versReserved:     UInt8  = 0  //  7       1
-        var versRelease:      UInt16 = 0  //  8       2
-        var pad0:             UInt16 = 0  // 10       2  (align pLimit to 4)
-        var pLimitVersion:    UInt16 = 0  // 12       2
-        var pLimitLength:     UInt16 = 0  // 14       2
-        var pLimitCpu:        UInt32 = 0  // 16       4
-        var pLimitGpu:        UInt32 = 0  // 20       4
-        var pLimitMem:        UInt32 = 0  // 24       4
-        var keyInfoDataSize:  UInt32 = 0  // 28       4
-        var keyInfoDataType:  UInt32 = 0  // 32       4
-        var keyInfoDataAttrs: UInt8  = 0  // 36       1
-        var pad1:             UInt8  = 0  // 37       1  ─┐
-        var pad2:             UInt16 = 0  // 38       2  ─┘ fill keyInfo stride to 12
-        var result:           UInt8  = 0  // 40       1
-        var status:           UInt8  = 0  // 41       1
-        var data8:            UInt8  = 0  // 42       1
-        var pad3:             UInt8  = 0  // 43       1  (align data32 to 4)
-        var data32:           UInt32 = 0  // 44       4
-        var bytes: (                      // 48      32  → total = 80
-            UInt8,UInt8,UInt8,UInt8,UInt8,UInt8,UInt8,UInt8,
-            UInt8,UInt8,UInt8,UInt8,UInt8,UInt8,UInt8,UInt8,
-            UInt8,UInt8,UInt8,UInt8,UInt8,UInt8,UInt8,UInt8,
-            UInt8,UInt8,UInt8,UInt8,UInt8,UInt8,UInt8,UInt8
-        ) = (0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0)
-    }
-
-    private enum Cmd: UInt8 { case readKey = 5; case getKeyInfo = 9 }
-
-    // Ordered list of known CPU temperature SMC keys.
-    // Intel keys first; Apple Silicon proxies follow.
-    private static let cpuKeys = [
-        "TC0D",  // Intel — CPU die
-        "TC0P",  // Intel — CPU proximity
-        "Tp09",  // Apple Silicon — CPU cluster
-        "Tp0P",  // Apple Silicon — CPU P-cluster proximity
-        "Tp01",  // Apple Silicon — alt cluster
-        "Te05",  // Apple Silicon — efficiency cluster
-    ]
-
-    private var conn: io_connect_t = IO_OBJECT_NULL
-
-    init() {
-        let svc = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("AppleSMC"))
-        guard svc != IO_OBJECT_NULL else { return }
-        defer { IOObjectRelease(svc) }
-        IOServiceOpen(svc, mach_task_self_, 0, &conn)
-    }
-
-    deinit {
-        if conn != IO_OBJECT_NULL { IOServiceClose(conn); conn = IO_OBJECT_NULL }
-    }
-
-    func readCPUTemperature() -> Double? {
-        guard conn != IO_OBJECT_NULL else { return nil }
-        for key in Self.cpuKeys {
-            if let t = readTemp(key), t > 1 { return t }
-        }
-        return nil
-    }
-
-    private func readTemp(_ key: String) -> Double? {
-        let code   = fourCC(key)
-        let fixedSz = MemoryLayout<Params>.size  // constant — never mutated
-
-        // Step 1 — query data type and size
-        var inp = Params(); inp.key = code; inp.data8 = Cmd.getKeyInfo.rawValue
-        var out = Params()
-        var outSz = fixedSz
-        guard IOConnectCallStructMethod(conn, 2, &inp, fixedSz, &out, &outSz) == KERN_SUCCESS,
-              out.keyInfoDataSize > 0 else { return nil }
-
-        // Step 2 — read the value (reset outSz — it may have been modified above)
-        inp = Params()
-        inp.key = code; inp.keyInfoDataSize = out.keyInfoDataSize
-        inp.data8 = Cmd.readKey.rawValue
-        out = Params(); outSz = fixedSz
-        guard IOConnectCallStructMethod(conn, 2, &inp, fixedSz, &out, &outSz) == KERN_SUCCESS
-        else { return nil }
-
-        return decodeTemp(bytes: out.bytes, type: out.keyInfoDataType)
-    }
-
-    func decodeTemp(
-        bytes: (UInt8,UInt8,UInt8,UInt8,UInt8,UInt8,UInt8,UInt8,
-                UInt8,UInt8,UInt8,UInt8,UInt8,UInt8,UInt8,UInt8,
-                UInt8,UInt8,UInt8,UInt8,UInt8,UInt8,UInt8,UInt8,
-                UInt8,UInt8,UInt8,UInt8,UInt8,UInt8,UInt8,UInt8),
-        type: UInt32
-    ) -> Double? {
-        switch type {
-        case fourCC("sp78"):
-            // Signed 7.8 fixed-point: (int16) / 256
-            let raw  = Int16(bitPattern: UInt16(bytes.0) << 8 | UInt16(bytes.1))
-            let t    = Double(raw) / 256.0
-            return (1...130 ~= t) ? t : nil
-        case fourCC("flt "):
-            // Big-endian IEEE-754 float
-            let bits = UInt32(bytes.0) << 24 | UInt32(bytes.1) << 16
-                     | UInt32(bytes.2) << 8  | UInt32(bytes.3)
-            let t    = Double(Float(bitPattern: bits))
-            return (1...130 ~= t) ? t : nil
-        default:
-            return nil
-        }
-    }
-
-    @inline(__always)
-    func fourCC(_ s: String) -> UInt32 {
-        var v: UInt32 = 0
-        for u in s.unicodeScalars.prefix(4) { v = v << 8 | u.value }
-        return v
     }
 }

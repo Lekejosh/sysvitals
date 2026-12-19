@@ -37,6 +37,7 @@ struct SysVitalsApp: App {
 
 // MARK: - AppDelegate
 
+@MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private var statusItem:          NSStatusItem!
@@ -57,10 +58,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         subscribeToMetrics()
         subscribeToPreferences()
         notificationManager = NotificationManager(monitor: monitor, preferences: preferences)
+        observeSleep()
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        monitor.flushNow()
         monitor.stopMonitoring()
+    }
+
+    /// A machine that's asleep isn't polling, but the currently-open history
+    /// bucket and the data-usage counters should still be saved at the moment
+    /// sleep begins rather than lost if the app doesn't wake again first.
+    private func observeSleep() {
+        NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.willSleepNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            // Delivered on the main queue (queue: .main above).
+            MainActor.assumeIsolated { self?.monitor.flushNow() }
+        }
     }
 
     // MARK: - Status Item
@@ -99,44 +114,38 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func buildPopover() {
         let vc = NSHostingController(rootView: DropdownView(
             monitor: monitor,
-            onPreferences: { [weak self] in self?.openPreferences() }
+            onPreferences: { [weak self] in self?.openPreferences() },
+            onHistory: { [weak self] in self?.openHistory() }
         ))
+        // The panel sizes itself to its content (sections expand/collapse).
+        vc.sizingOptions = .preferredContentSize
         popover = NSPopover()
         popover.contentViewController = vc
-        popover.contentSize = NSSize(width: 280, height: 640)
         popover.behavior    = .applicationDefined
         popover.animates    = true
     }
 
-    // MARK: - Multi-metric Status Bar (Combine)
+    // MARK: - Menu bar title
 
+    /// Rebuilds the title once per tick (after every metric has updated) and
+    /// whenever a menu-bar preference changes.
     private func subscribeToMetrics() {
-        let group1 = monitor.$cpuUsage
-            .combineLatest(monitor.$memoryUsage, monitor.$cpuTemperature)
-
-        let group2 = monitor.$downloadSpeed
-            .combineLatest(monitor.$uploadSpeed, monitor.$thermalState)
-
-        let group3 = preferences.$showCPUInMenuBar
-            .combineLatest(preferences.$showRAMInMenuBar,
-                           preferences.$showNetworkInMenuBar,
-                           preferences.$showTempInMenuBar)
-            .combineLatest(preferences.$temperatureUnit)
-
-        group1
-            .combineLatest(group2, group3)
+        monitor.didUpdate
+            .merge(with: preferences.objectWillChange.map { _ in () })
             .debounce(for: .milliseconds(60), scheduler: RunLoop.main)
-            .sink { [weak self] g1, g2, g3 in
-                guard let self = self else { return }
-                let (cpu, ram, temp)                    = g1
-                let (dl, ul, thermal)                   = g2
-                let ((showCPU, showRAM, showNet, showTemp), unit) = g3
-                self.statusItem.button?.title = Self.buildTitle(
-                    cpu: cpu, ram: ram, temp: temp, dl: dl, ul: ul, thermalState: thermal,
-                    showCPU: showCPU, showRAM: showRAM, showNet: showNet, showTemp: showTemp,
-                    unit: unit)
-            }
+            .sink { [weak self] in self?.updateTitle() }
             .store(in: &cancellables)
+    }
+
+    private func updateTitle() {
+        statusItem.button?.title = MenuBarTitle.build(
+            cpu: monitor.cpuUsage, ram: monitor.memoryUsage,
+            temperature: monitor.cpuTemperature, thermalState: monitor.thermalState,
+            downBps: monitor.downloadBytesPerSec, upBps: monitor.uploadBytesPerSec,
+            showCPU: preferences.showCPUInMenuBar, showRAM: preferences.showRAMInMenuBar,
+            showNetwork: preferences.showNetworkInMenuBar, showTemperature: preferences.showTempInMenuBar,
+            unit: preferences.temperatureUnit,
+            gpu: monitor.gpuUsage, showGPU: preferences.showGPUInMenuBar)
     }
 
     private func subscribeToPreferences() {
@@ -144,39 +153,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             .removeDuplicates()
             .sink { [weak self] interval in self?.monitor.updateRefreshInterval(interval) }
             .store(in: &cancellables)
-    }
-
-    /// Compact menu-bar label. Which sections appear is user-configurable via
-    /// Preferences; temperature honors the chosen °C/°F unit.
-    /// On Apple Silicon (no SMC °C) shows a thermal warning only when state is elevated,
-    /// keeping the bar clean at nominal temperature.
-    private static func buildTitle(cpu: Double, ram: Double, temp: Double,
-                                   dl: String, ul: String,
-                                   thermalState: ProcessInfo.ThermalState,
-                                   showCPU: Bool, showRAM: Bool, showNet: Bool, showTemp: Bool,
-                                   unit: Preferences.TemperatureUnit) -> String {
-        var parts: [String] = []
-        if showCPU { parts.append(String(format: "CPU:%.0f%%", cpu)) }
-        if showRAM { parts.append(String(format: "RAM:%.0f%%", ram)) }
-        if showNet {
-            parts.append("↓\(dl.replacingOccurrences(of: " ", with: "")) ↑\(ul.replacingOccurrences(of: " ", with: ""))")
-        }
-        if showTemp {
-            if temp > 1 {
-                let displayTemp = unit == .celsius ? temp : Support.celsiusToFahrenheit(temp)
-                let suffix = unit == .celsius ? "°C" : "°F"
-                parts.append(String(format: "%.0f%@", displayTemp, suffix))
-            } else {
-                switch thermalState {
-                case .nominal:              break
-                case .fair:                 parts.append("⚠︎ Warm")
-                case .serious:              parts.append("🔥 Hot")
-                case .critical:             parts.append("🌡 Critical")
-                @unknown default:           break
-                }
-            }
-        }
-        return parts.isEmpty ? "  SysVitals" : "  " + parts.joined(separator: "  ")
     }
 
     // MARK: - Preferences
@@ -189,7 +165,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         closePopover()
 
         if preferencesWindowController == nil {
-            let hosting = NSHostingController(rootView: PreferencesView(preferences: preferences))
+            let hosting = NSHostingController(rootView: PreferencesView(
+                preferences: preferences,
+                historyRecorder: monitor.historyRecorder,
+                onOpenHistory: { [weak self] in self?.openHistory() }
+            ))
             let window = NSWindow(contentViewController: hosting)
             window.title = "SysVitals Preferences"
             window.styleMask = [.titled, .closable]
@@ -203,6 +183,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         preferencesWindowController?.window?.makeKeyAndOrderFront(nil)
     }
 
+    // MARK: - History
+
+    private func openHistory() {
+        closePopover()
+        HistoryWindowController.shared.show(historyRecorder: monitor.historyRecorder)
+    }
+
     // MARK: - Toggle
 
     @objc private func handleClick(_ sender: NSStatusBarButton) {
@@ -210,6 +197,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func openPopover(from button: NSStatusBarButton) {
+        monitor.setPanelVisible(true)
         popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
         popover.contentViewController?.view.window?.makeKey()
 
@@ -219,6 +207,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func closePopover() {
+        monitor.setPanelVisible(false)
         popover.performClose(nil)
         if let m = outsideClickMonitor { NSEvent.removeMonitor(m); outsideClickMonitor = nil }
     }
