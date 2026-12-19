@@ -10,8 +10,9 @@
 #
 # Usage:
 #   ./build.sh           — build, install to ~/Applications, register LaunchAgent
-#   ./build.sh --release — build, sign, and zip a distributable copy into dist/
-#                          (skips installing/relaunching — for GitHub Releases)
+#   ./build.sh --release — build a universal (Apple Silicon + Intel) copy, sign it,
+#                          and zip it into dist/ (skips installing/relaunching —
+#                          for GitHub Releases)
 #   ./build.sh --clean   — remove build artefacts, uninstall app and LaunchAgent
 #
 # Requirements: Xcode Command Line Tools (xcode-select --install)
@@ -29,8 +30,6 @@ INSTALL_DIR="$HOME/Applications"
 APP_BUNDLE="$INSTALL_DIR/$APP_NAME.app"
 LAUNCH_AGENT_DIR="$HOME/Library/LaunchAgents"
 LAUNCH_AGENT_PLIST="$LAUNCH_AGENT_DIR/$BUNDLE_ID.plist"
-BUILD_DIR="$PROJECT_DIR/.build/release"
-BINARY="$BUILD_DIR/$APP_NAME"
 
 GREEN='\033[0;32m'; YELLOW='\033[1;33m'; RED='\033[0;31m'; BOLD='\033[1m'; NC='\033[0m'
 ok()   { echo -e "${GREEN}✔${NC}  $*"; }
@@ -53,18 +52,38 @@ fi
 PACKAGE_ONLY=false
 [[ "${1:-}" == "--release" ]] && PACKAGE_ONLY=true
 
-HOST_ARCH="$(uname -m)"
-case "$HOST_ARCH" in
-    arm64)   BUILD_ARCH="arm64" ;;
-    x86_64)  BUILD_ARCH="x86_64" ;;
-    *)       err "Unsupported architecture: $HOST_ARCH" ;;
-esac
-
-info "Building $APP_NAME (release, $BUILD_ARCH) ..."
 cd "$PROJECT_DIR"
-swift build -c release --arch "$BUILD_ARCH" 2>&1 | grep -E '(error:|warning:|Build complete)' || true
-[[ -f "$BINARY" ]] || err "Build failed — binary not found at $BINARY"
-ok "Build complete -> $BINARY"
+
+if $PACKAGE_ONLY; then
+    # Releases are universal so the one download runs natively on both
+    # Apple Silicon and Intel Macs: build each architecture, then merge.
+    info "Building $APP_NAME (release, universal: arm64 + x86_64) ..."
+    for arch in arm64 x86_64; do
+        swift build -c release --arch "$arch" 2>&1 | grep -E '(error:|warning:|Build complete)' || true
+        [[ -f "$PROJECT_DIR/.build/$arch-apple-macosx/release/$APP_NAME" ]] || err "Build failed for $arch"
+    done
+    mkdir -p "$PROJECT_DIR/.build/universal"
+    BINARY="$PROJECT_DIR/.build/universal/$APP_NAME"
+    lipo -create -output "$BINARY" \
+        "$PROJECT_DIR/.build/arm64-apple-macosx/release/$APP_NAME" \
+        "$PROJECT_DIR/.build/x86_64-apple-macosx/release/$APP_NAME"
+    ok "Universal binary ($(lipo -archs "$BINARY")) -> $BINARY"
+else
+    HOST_ARCH="$(uname -m)"
+    case "$HOST_ARCH" in
+        arm64)   BUILD_ARCH="arm64" ;;
+        x86_64)  BUILD_ARCH="x86_64" ;;
+        *)       err "Unsupported architecture: $HOST_ARCH" ;;
+    esac
+
+    info "Building $APP_NAME (release, $BUILD_ARCH) ..."
+    swift build -c release --arch "$BUILD_ARCH" 2>&1 | grep -E '(error:|warning:|Build complete)' || true
+    # The per-architecture directory, not .build/release: that symlink points
+    # at whichever architecture was built last (e.g. x86_64 after --release).
+    BINARY="$PROJECT_DIR/.build/$BUILD_ARCH-apple-macosx/release/$APP_NAME"
+    [[ -f "$BINARY" ]] || err "Build failed — binary not found at $BINARY"
+    ok "Build complete -> $BINARY"
+fi
 
 info "Assembling $APP_NAME.app bundle ..."
 rm -rf "$APP_BUNDLE"
