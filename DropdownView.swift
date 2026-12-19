@@ -428,18 +428,10 @@ private struct SystemTile: View {
         return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
 
-    /// One figure for the row (the average across fans); each fan is in the tooltip.
-    private var fanText: String? {
-        guard !monitor.fans.isEmpty else { return nil }
-        if monitor.fans.allSatisfy({ $0.rpm < 1 }) { return "Off" }
-        return Format.rpm(monitor.fans.map(\.rpm).reduce(0, +) / Double(monitor.fans.count))
-    }
+    /// "Off", "Min · 2,413 rpm", or the average speed; each fan is in the tooltip.
+    private var fanText: String? { FanStatus.summary(monitor.fans) }
 
-    private var fanHelp: String {
-        let speeds = monitor.fans.enumerated().map { "Fan \($0.offset + 1): \(Format.rpm($0.element.rpm))" }
-        let max = monitor.fans.compactMap(\.maxRPM).first.map { " (max \(Format.rpm($0)))" } ?? ""
-        return speeds.joined(separator: ", ") + max
-    }
+    private var fanHelp: String { FanStatus.detail(monitor.fans) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 9) {
@@ -510,13 +502,26 @@ private struct SystemTile: View {
                         .help(fanHelp)
                     }
                     if let watts = monitor.systemPowerWatts {
-                        RowHeader(symbol: "bolt", title: "Power") {
-                            Text(Format.watts(watts))
-                                .font(.system(size: 11))
-                                .monospacedDigit()
-                                .foregroundStyle(.secondary)
+                        let value = Text(Format.watts(watts))
+                            .font(.system(size: 11))
+                            .monospacedDigit()
+                            .foregroundStyle(.secondary)
+                        if fanText == nil {
+                            RowHeader(symbol: "bolt", title: "Power") { value }
+                                .help("Total power the Mac is drawing right now")
+                        } else {
+                            // Beside the fans, take only the width needed so
+                            // "Min · 2,413 rpm" isn't truncated.
+                            HStack(spacing: 6) {
+                                Image(systemName: "bolt")
+                                    .font(.system(size: 11))
+                                    .foregroundStyle(.secondary)
+                                Text("Power").font(.system(size: 12, weight: .medium))
+                                value
+                            }
+                            .fixedSize()
+                            .help("Total power the Mac is drawing right now")
                         }
-                        .help("Total power the Mac is drawing right now")
                     }
                 }
             }

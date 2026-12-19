@@ -244,4 +244,47 @@ final class VitalsTests: XCTestCase {
                      ssid: nil, ssidDownBytes: 0, ssidUpBytes: 0, at: t0)
         XCTAssertNil(noGPU.finalize()?.scalars[.gpu], "no GPU samples → no GPU row, not a 0%")
     }
+
+    // MARK: - Fan status
+
+    func testFanStatus_bothFansNearMinimumReadAsMin() throws {
+        // Real M4 Pro readings: minimum 2,317 rpm; fan 2 sits ~8% above it.
+        let fans = [FanReading(rpm: 2_321, minRPM: 2_317, maxRPM: 7_826),
+                    FanReading(rpm: 2_510, minRPM: 2_317, maxRPM: 7_826)]
+        let summary = try XCTUnwrap(FanStatus.summary(fans))
+        XCTAssertTrue(summary.hasPrefix("Min · "), summary)
+        XCTAssertTrue(summary.hasSuffix(" rpm"), summary)
+        XCTAssertTrue(FanStatus.detail(fans).contains("minimum speed"))
+    }
+
+    func testFanStatus_abovePlainlyMinimumShowsJustTheSpeed() throws {
+        let fans = [FanReading(rpm: 3_980, minRPM: 2_317, maxRPM: 7_826),
+                    FanReading(rpm: 4_020, minRPM: 2_317, maxRPM: 7_826)]
+        let summary = try XCTUnwrap(FanStatus.summary(fans))
+        XCTAssertFalse(summary.hasPrefix("Min"), summary)
+        XCTAssertTrue(summary.hasSuffix(" rpm"))
+    }
+
+    func testFanStatus_stoppedFansReadOff() {
+        let fans = [FanReading(rpm: 0, minRPM: 1_200, maxRPM: 6_000)]
+        XCTAssertEqual(FanStatus.summary(fans), "Off")
+        XCTAssertTrue(FanStatus.detail(fans).contains("Stopped"))
+    }
+
+    func testFanStatus_oneStoppedOneAtMinimumAveragesOnlyTheSpinningFan() throws {
+        let fans = [FanReading(rpm: 0, minRPM: 2_317, maxRPM: 7_826),
+                    FanReading(rpm: 2_320, minRPM: 2_317, maxRPM: 7_826)]
+        let summary = try XCTUnwrap(FanStatus.summary(fans))
+        XCTAssertTrue(summary.hasPrefix("Min · "), summary)
+        XCTAssertTrue(summary.contains("320"), "averages the spinning fan only, not 1,160: \(summary)")
+    }
+
+    func testFanStatus_unknownMinimumNeverClaimsMin() throws {
+        let summary = try XCTUnwrap(FanStatus.summary([FanReading(rpm: 1_200, minRPM: nil, maxRPM: nil)]))
+        XCTAssertFalse(summary.hasPrefix("Min"), summary)
+    }
+
+    func testFanStatus_fanlessMacHasNoRow() {
+        XCTAssertNil(FanStatus.summary([]))
+    }
 }

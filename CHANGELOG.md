@@ -11,6 +11,16 @@ Versioning follows [Semantic Versioning](https://semver.org/).
 
 ---
 
+## [1.2.1] — 2026-12-19
+
+### Changed
+- **Fans at their lowest speed now read "Min · 2,413 rpm"** instead of a bare speed. On some
+  Macs the fans keep turning at their minimum (on a 14" M4 Pro MacBook Pro, about 2,300 rpm)
+  rather than stopping, which is practically silent and easy to mistake for "off". Stopped fans
+  still read "Off". The tooltip lists each fan's speed and explains the minimum
+
+---
+
 ## [1.2.0] — 2026-12-19
 
 ### Added
