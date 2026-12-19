@@ -41,9 +41,13 @@ Versioning follows [Semantic Versioning](https://semver.org/).
 - **Your top processes** — the five processes using the most CPU, with memory and app icons,
   sampled only while the panel is open (other users' system processes, like WindowServer, need
   admin rights to measure)
+- **Update notifications** — once a day SysVitals checks GitHub for a newer release; when there
+  is one, a dot appears on the menu bar icon and a download button in the panel header, with
+  Download, Release Notes, and Skip This Version. The request includes only the app's version.
+  Preferences → Updates turns it off and has Check Now
 - Uptime and load average in the panel header, and an "Activity Monitor" shortcut in the footer
 - Live sparklines for Download and Upload alongside CPU, GPU, and Memory
-- Unit tests grew from 86 to 157
+- Unit tests grew from 86 to 168
 
 ### Changed
 - **Redesigned panel**: stat tiles with sparklines for CPU / GPU / Memory, a Network tile, a

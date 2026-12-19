@@ -241,6 +241,37 @@ enum Format {
     }
 }
 
+// MARK: - Menu bar mark
+
+enum MenuBarMark {
+    /// The mark with an "update available" dot at its top-right, like a
+    /// notification badge. The trace already ends in a dot at mid-height, so
+    /// the badge sits up and to the right of it (the image grows 3pt) rather
+    /// than directly above it, where the pair would read as a colon. A thin
+    /// gap is cut around it, and it stays a template image so macOS still
+    /// tints it for light/dark menu bars and the pressed state.
+    static func badged(_ base: NSImage) -> NSImage {
+        let extra: CGFloat = 3
+        let size = NSSize(width: base.size.width + extra, height: base.size.height)
+        let image = NSImage(size: size, flipped: false) { _ in
+            base.draw(in: NSRect(origin: .zero, size: base.size))
+            let diameter: CGFloat = 4.4
+            let dot = NSRect(x: size.width - diameter - 0.3, y: size.height - diameter - 0.3,
+                             width: diameter, height: diameter)
+            if let context = NSGraphicsContext.current {
+                context.compositingOperation = .destinationOut
+                NSBezierPath(ovalIn: dot.insetBy(dx: -1.2, dy: -1.2)).fill()
+                context.compositingOperation = .sourceOver
+            }
+            NSColor.black.setFill()
+            NSBezierPath(ovalIn: dot).fill()
+            return true
+        }
+        image.isTemplate = true
+        return image
+    }
+}
+
 // MARK: - Hex colors
 
 extension NSColor {

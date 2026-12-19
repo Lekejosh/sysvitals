@@ -41,6 +41,7 @@ final class Preferences: ObservableObject {
     @Published var diskThreshold:        Double
     @Published var historyEnabled:       Bool
     @Published var historyRetentionDays: Int
+    @Published var checkForUpdates:      Bool
 
     private var persistCancellable: AnyCancellable?
 
@@ -58,6 +59,7 @@ final class Preferences: ObservableObject {
         static let diskThreshold        = "sv.pref.diskThreshold"
         static let historyEnabled       = "sv.pref.historyEnabled"
         static let historyRetentionDays = "sv.pref.historyRetentionDays"
+        static let checkForUpdates      = "sv.pref.checkForUpdates"
     }
 
     init(userDefaults: UserDefaults = .standard) {
@@ -78,6 +80,7 @@ final class Preferences: ObservableObject {
         historyEnabled = ud.object(forKey: DK.historyEnabled) as? Bool ?? true
         let storedRetention = ud.object(forKey: DK.historyRetentionDays) as? Int ?? 31
         historyRetentionDays = Preferences.historyRetentionOptions.contains(storedRetention) ? storedRetention : 31
+        checkForUpdates = ud.object(forKey: DK.checkForUpdates) as? Bool ?? true
 
         persistCancellable = objectWillChange
             .debounce(for: .milliseconds(250), scheduler: RunLoop.main)
@@ -98,5 +101,6 @@ final class Preferences: ObservableObject {
         ud.set(diskThreshold, forKey: DK.diskThreshold)
         ud.set(historyEnabled,       forKey: DK.historyEnabled)
         ud.set(historyRetentionDays, forKey: DK.historyRetentionDays)
+        ud.set(checkForUpdates,      forKey: DK.checkForUpdates)
     }
 }

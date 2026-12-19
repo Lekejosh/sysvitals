@@ -17,6 +17,7 @@ import UniformTypeIdentifiers
 struct PreferencesView: View {
     @ObservedObject var preferences: Preferences
     var historyRecorder: HistoryRecorder?
+    var updates: UpdateChecker? = nil
     var onOpenHistory: () -> Void = {}
 
     @State private var showClearHistoryConfirmation = false
@@ -94,9 +95,14 @@ struct PreferencesView: View {
                 .font(.footnote)
                 .foregroundStyle(.secondary)
             }
+
+            if let updates {
+                UpdatesSection(preferences: preferences, updates: updates)
+            }
         }
         .formStyle(.grouped)
-        .frame(width: 460, height: 740)
+        .frame(width: 460)
+        .frame(minHeight: 500, idealHeight: 780, maxHeight: .infinity)
         .onAppear(perform: refreshStorageSize)
         .alert("Clear all history?", isPresented: $showClearHistoryConfirmation) {
             Button("Cancel", role: .cancel) {}
@@ -142,6 +148,64 @@ struct PreferencesView: View {
                     historyStatus = "Couldn't export history."
                     NSLog("[SysVitals] CSV export failed: %@", String(describing: error))
                 }
+            }
+        }
+    }
+}
+
+private struct UpdatesSection: View {
+    @ObservedObject var preferences: Preferences
+    @ObservedObject var updates: UpdateChecker
+
+    private static let relative: RelativeDateTimeFormatter = {
+        let f = RelativeDateTimeFormatter(); f.unitsStyle = .full; return f
+    }()
+
+    var body: some View {
+        Section {
+            Toggle("Check for updates automatically", isOn: $preferences.checkForUpdates)
+
+            LabeledContent("Installed version", value: updates.currentVersion ?? "Development build")
+
+            HStack(spacing: 8) {
+                status
+                Spacer()
+                if let release = updates.availableUpdate {
+                    Button("Download") { NSWorkspace.shared.open(release.downloadURL ?? release.pageURL) }
+                }
+                Button("Check Now") { updates.checkNow() }
+                    .disabled(updates.state == .checking || updates.currentVersion == nil)
+            }
+        } header: {
+            Text("Updates")
+        } footer: {
+            Text("Once a day, SysVitals asks GitHub whether a newer release exists. The request includes only the app's version — nothing about your Mac or how you use it.")
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+        }
+    }
+
+    @ViewBuilder
+    private var status: some View {
+        switch updates.state {
+        case .checking:
+            HStack(spacing: 6) {
+                ProgressView().controlSize(.small)
+                Text("Checking…").foregroundStyle(.secondary)
+            }
+        case .failed(let message):
+            Label("Couldn't check: \(message)", systemImage: "exclamationmark.triangle")
+                .foregroundStyle(.secondary)
+                .lineLimit(2)
+        default:
+            if let release = updates.availableUpdate {
+                Label("Version \(release.version) is available", systemImage: "arrow.down.circle.fill")
+                    .foregroundStyle(Color.accentColor)
+            } else if let checked = updates.lastChecked {
+                Text("Up to date · checked \(Self.relative.localizedString(for: checked, relativeTo: Date()))")
+                    .foregroundStyle(.secondary)
+            } else {
+                Text("Not checked yet").foregroundStyle(.secondary)
             }
         }
     }

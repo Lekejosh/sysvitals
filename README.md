@@ -57,6 +57,7 @@ Clicking it opens the panel:
 | **Live Mini Charts** | Rolling ~2-minute CPU, GPU, Memory, Download, and Upload sparklines in the panel |
 | **Long-Term History** | Up to 30 days of CPU/Memory/Network/Wi-Fi trends in a dedicated window — peak periods, a weekday × hour heatmap, and gap-aware charts that never hide a spike. See below |
 | **Threshold Alerts** | Opt-in local notification when CPU, Memory, or Disk usage crosses a threshold you set |
+| **Update Notifications** | A dot on the menu bar icon and an update button in the panel when a newer release is on GitHub — with Download, Release Notes, and Skip This Version. See [Updates](#updates) |
 | **Preferences** | Refresh interval, °C/°F, per-metric menu bar visibility, alert thresholds, and history collection/retention — via the gear icon |
 | **System Accent Color** | Header badge and accent elements automatically follow your System Settings → General → Accent Color |
 | **Auto-start at login** | Registered as a `launchd` LaunchAgent — zero config required |
@@ -76,6 +77,23 @@ rather than averaged in as idle time. The window refreshes itself every minute w
 History is stored locally in `~/Library/Application Support/SysVitals/` and never leaves your
 Mac. Preferences → History lets you disable collection, change how long detailed history is kept
 (7/14/31 days), export everything as CSV, or clear it.
+
+---
+
+## Updates
+
+Once a day SysVitals asks GitHub whether a newer release exists. When one does, a small dot
+appears on the menu bar icon and a download button appears in the panel header; the first time a
+new version is found, the panel shows a card with **Download**, **Release Notes**, and **Skip This
+Version**. Preferences → Updates shows your installed version and has **Check Now**.
+
+The check is a single request to GitHub's public releases API that includes only the app's
+version — nothing about your Mac or how you use it. Turn it off with Preferences → Updates →
+"Check for updates automatically". SysVitals never downloads or installs anything on its own.
+
+To update: download the new zip and replace the app in Applications (run
+`xattr -cr /Applications/SysVitals.app` again), or, if you built from source, `git pull` and
+`./build.sh`.
 
 ---
 

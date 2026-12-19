@@ -101,6 +101,7 @@ sysvitals/
 ├── BatteryReader.swift       # Battery charge/state/health (IOPowerSources + AppleSmartBattery)
 ├── SystemInfo.swift          # Memory pressure, swap, disk activity, load average, boot time
 ├── ProcessSampler.swift      # Top processes by CPU (only while the panel is open)
+├── UpdateChecker.swift       # Daily GitHub release check behind the update badge/card
 ├── Theme.swift               # Design tokens (series/status colors, cards) + value formatters
 ├── DropdownView.swift        # Menu bar panel UI — add new panel sections here
 ├── SparklineView.swift       # The panel's mini charts
