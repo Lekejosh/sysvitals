@@ -45,6 +45,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let monitor            = SystemMonitor()
     private let preferences        = Preferences.shared
     private let updateChecker      = UpdateChecker()
+    private let publicIP           = PublicIPLookup()
     private var markImage:           NSImage?
     private var badgedMarkImage:     NSImage?
     private var notificationManager: NotificationManager?
@@ -64,6 +65,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         observeSleep()
         subscribeToUpdates()
         updateChecker.start()
+        subscribeToNetworkChanges()
+        publicIP.start()
     }
 
     func applicationWillTerminate(_ notification: Notification) {
@@ -125,6 +128,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let vc = NSHostingController(rootView: DropdownView(
             monitor: monitor,
             updates: updateChecker,
+            publicIP: publicIP,
             onPreferences: { [weak self] in self?.openPreferences() },
             onHistory: { [weak self] in self?.openHistory() }
         ))
@@ -134,6 +138,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         popover.contentViewController = vc
         popover.behavior    = .applicationDefined
         popover.animates    = true
+    }
+
+    // MARK: - Public IP
+
+    /// Looks the public IP up again whenever the route to the internet
+    /// changes (network, LAN address, or VPN).
+    private func subscribeToNetworkChanges() {
+        monitor.$networkDetails
+            .sink { [weak self] details in
+                self?.publicIP.networkChanged(routeKey: details.routeKey, connected: details.isConnected)
+            }
+            .store(in: &cancellables)
     }
 
     // MARK: - Update badge

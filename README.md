@@ -53,6 +53,7 @@ Clicking it opens the panel:
 | **Disk Usage** | Used vs total space on the startup disk, counting purgeable space as free — matches Finder |
 | **Temperatures** | Average CPU and GPU temperature from the SMC on Intel and Apple Silicon (M1–M4), plus the system's thermal state (Normal / Warm / Hot / Critical) |
 | **Live Network Speed** | Download / Upload from 64-bit interface counters; VPN and Private Relay tunnels aren't double-counted |
+| **IP Addresses & Connection** | Local (LAN) and public IP with its country — click any address to copy it — plus router, DNS servers, IPv6, VPN tunnel addresses, and Wi-Fi signal, channel, band, link speed, standard, and security |
 | **Cumulative Data Usage** | Per-interface and per-Wi-Fi-network totals, persisted across restarts, resettable |
 | **Live Mini Charts** | Rolling ~2-minute CPU, GPU, Memory, Download, and Upload sparklines in the panel |
 | **Long-Term History** | Up to 30 days of CPU/Memory/Network/Wi-Fi trends in a dedicated window — peak periods, a weekday × hour heatmap, and gap-aware charts that never hide a spike. See below |
@@ -94,6 +95,20 @@ version — nothing about your Mac or how you use it. Turn it off with Preferenc
 To update: download the new zip and replace the app in Applications (run
 `xattr -cr /Applications/SysVitals.app` again), or, if you built from source, `git pull` and
 `./build.sh`.
+
+---
+
+## Privacy
+
+Everything SysVitals measures stays on your Mac. It makes only two kinds of outside request,
+and you can turn off either one in Preferences:
+
+- **Update check** — once a day, to GitHub's public releases API, carrying only the app's version
+  (Preferences → Updates).
+- **Public IP lookup** — your public IP is, by definition, what the outside world sees, so only an
+  outside server can report it. SysVitals asks Cloudflare (`cloudflare.com/cdn-cgi/trace`) when
+  your network or VPN changes and every 30 minutes (Preferences → Network). Local addresses,
+  router, DNS, and Wi-Fi details are read from your Mac.
 
 ---
 

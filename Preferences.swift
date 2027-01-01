@@ -42,6 +42,7 @@ final class Preferences: ObservableObject {
     @Published var historyEnabled:       Bool
     @Published var historyRetentionDays: Int
     @Published var checkForUpdates:      Bool
+    @Published var lookUpPublicIP:       Bool
 
     private var persistCancellable: AnyCancellable?
 
@@ -60,6 +61,7 @@ final class Preferences: ObservableObject {
         static let historyEnabled       = "sv.pref.historyEnabled"
         static let historyRetentionDays = "sv.pref.historyRetentionDays"
         static let checkForUpdates      = "sv.pref.checkForUpdates"
+        static let lookUpPublicIP       = "sv.pref.lookUpPublicIP"
     }
 
     init(userDefaults: UserDefaults = .standard) {
@@ -81,6 +83,7 @@ final class Preferences: ObservableObject {
         let storedRetention = ud.object(forKey: DK.historyRetentionDays) as? Int ?? 31
         historyRetentionDays = Preferences.historyRetentionOptions.contains(storedRetention) ? storedRetention : 31
         checkForUpdates = ud.object(forKey: DK.checkForUpdates) as? Bool ?? true
+        lookUpPublicIP  = ud.object(forKey: DK.lookUpPublicIP)  as? Bool ?? true
 
         persistCancellable = objectWillChange
             .debounce(for: .milliseconds(250), scheduler: RunLoop.main)
@@ -102,5 +105,6 @@ final class Preferences: ObservableObject {
         ud.set(historyEnabled,       forKey: DK.historyEnabled)
         ud.set(historyRetentionDays, forKey: DK.historyRetentionDays)
         ud.set(checkForUpdates,      forKey: DK.checkForUpdates)
+        ud.set(lookUpPublicIP,       forKey: DK.lookUpPublicIP)
     }
 }
