@@ -59,6 +59,16 @@ struct PreferencesView: View {
                     .foregroundStyle(.secondary)
             }
 
+            Section {
+                Toggle("Look up public IP address", isOn: $preferences.lookUpPublicIP)
+            } header: {
+                Text("Network")
+            } footer: {
+                Text("Your public IP is the address websites see. Only an outside server can tell you what it is, so SysVitals asks Cloudflare (cloudflare.com/cdn-cgi/trace) when your network changes and every 30 minutes. Local addresses, router, and DNS are read from your Mac.")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            }
+
             Section("Alerts") {
                 Toggle("Notify when usage is high", isOn: $preferences.notificationsEnabled)
 

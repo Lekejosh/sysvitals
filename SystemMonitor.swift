@@ -92,6 +92,8 @@ final class SystemMonitor: ObservableObject {
     @Published var bootTime:         Date? = nil
     /// Updated only while the panel is open (see `setPanelVisible`).
     @Published var topProcesses:     [ProcessUsage] = []
+    /// LAN address, router, DNS, VPN, and (while the panel is open) Wi-Fi radio details.
+    @Published var networkDetails:   NetworkDetails = NetworkDetails()
 
     // ── Rolling history for the panel's mini charts (most recent last) ───────
     @Published var cpuHistory:      [Double] = []
@@ -155,6 +157,8 @@ final class SystemMonitor: ObservableObject {
     private var lastBattery: BatteryInfo?
     private var lastBatteryRead: Date = .distantPast
     private static let batteryInterval: TimeInterval = 10
+
+    private let dynamicStore = SCDynamicStoreCreate(nil, "SysVitals" as CFString, nil, nil)
 
     private let processSampler = ProcessSampler()
     private var panelVisible = false
@@ -283,6 +287,7 @@ final class SystemMonitor: ObservableObject {
         let battery: BatteryInfo?
         let load: [Double]
         let processes: [ProcessUsage]?
+        let networkDetails: NetworkDetails
         let totalIn: UInt64
         let totalOut: UInt64
         let resetDate: Date
@@ -307,6 +312,7 @@ final class SystemMonitor: ObservableObject {
             let diskIO = self.fetchDiskIO(now: now)
             let battery = self.fetchBatteryThrottled(now: now)
             let processes = self.panelVisible ? self.processSampler.sample(limit: Self.topProcessCount) : nil
+            let details = self.readNetworkDetails(wifi: self.panelVisible ? wifi : nil)
 
             if now.timeIntervalSince(self.lastPersist) >= Self.persistInterval {
                 self.persistDefaults()
@@ -323,7 +329,7 @@ final class SystemMonitor: ObservableObject {
                 mem: mem, pressure: MemoryPressure.read(), swapUsed: SystemInfo.swapUsedBytes(),
                 disk: disk, diskIO: diskIO, net: net, temperature: temp,
                 fans: self.smc.readFans(), power: self.smc.readSystemPower(), battery: battery,
-                load: SystemInfo.loadAverage(), processes: processes,
+                load: SystemInfo.loadAverage(), processes: processes, networkDetails: details,
                 totalIn: self.accIn, totalOut: self.accOut, resetDate: self.privateResetDate,
                 interfaces: self.buildIfaceList(), ssids: self.buildSSIDList(), currentSSID: ssid)
 
@@ -352,6 +358,7 @@ final class SystemMonitor: ObservableObject {
         loadAverage      = s.load
         if bootTime == nil { bootTime = SystemInfo.bootTime() }
         if let processes = s.processes { topProcesses = processes }
+        if networkDetails != s.networkDetails { networkDetails = s.networkDetails }
         memoryUsedGB    = s.mem.usedGB
         memoryTotalGB   = s.mem.totalGB
         diskUsage       = s.disk.pct
@@ -496,6 +503,19 @@ final class SystemMonitor: ObservableObject {
         return DiskResult(pct: used / total * 100,
                           usedGB: used / 1_000_000_000,
                           totalGB: total / 1_000_000_000)
+    }
+
+    // MARK: - Network details
+
+    /// Cheap reads (getifaddrs + the dynamic store) every tick; Wi-Fi radio
+    /// details cost a round trip to the Wi-Fi daemon, so only while the panel
+    /// is open (`wifi` is nil otherwise).
+    private func readNetworkDetails(wifi: CWInterface?) -> NetworkDetails {
+        let state = NetworkDetailsReader.globalState(dynamicStore)
+        return NetworkDetailsReader.assemble(addresses: NetworkDetailsReader.interfaceAddresses(),
+                                             primary: state.primary, router: state.router, dns: state.dns,
+                                             labels: ifaceNames,
+                                             wifi: wifi.flatMap(NetworkDetailsReader.wifiDetails))
     }
 
     // MARK: - Disk activity & battery

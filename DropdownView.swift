@@ -29,6 +29,7 @@ struct DropdownView: View {
     @ObservedObject var monitor: SystemMonitor
     @ObservedObject var preferences: Preferences = .shared
     var updates: UpdateChecker? = nil
+    var publicIP: PublicIPLookup? = nil
     var onPreferences: () -> Void = {}
     var onHistory: () -> Void = {}
 
@@ -98,7 +99,7 @@ struct DropdownView: View {
                          history: monitor.memoryHistory)
             }
 
-            NetworkTile(monitor: monitor)
+            NetworkTile(monitor: monitor, publicIP: publicIP)
 
             SystemTile(monitor: monitor, unit: preferences.temperatureUnit)
 
@@ -345,6 +346,7 @@ private struct SeriesLabel: View {
 
 private struct NetworkTile: View {
     @ObservedObject var monitor: SystemMonitor
+    var publicIP: PublicIPLookup?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -380,8 +382,214 @@ private struct NetworkTile: View {
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
+
+            Divider().padding(.vertical, 2)
+
+            NetworkAddresses(details: monitor.networkDetails, publicIP: publicIP)
         }
         .card(padding: 10, fill: Theme.tileFill, cornerRadius: 10)
+    }
+}
+
+// MARK: - IP addresses & connection details
+
+/// Local and public IP (click to copy), with router, DNS, IPv6, VPN, and
+/// Wi-Fi radio details behind "More details".
+private struct NetworkAddresses: View {
+    let details: NetworkDetails
+    let publicIP: PublicIPLookup?
+    @AppStorage("sv.panel.showNetworkDetails") private var showDetails = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            if details.isConnected {
+                AddressRow(title: "Local IP",
+                           value: details.localIPv4 ?? details.localIPv6 ?? "",
+                           note: details.primaryLabel)
+                if let publicIP {
+                    PublicIPRow(lookup: publicIP)
+                }
+            } else {
+                HStack(spacing: 5) {
+                    Image(systemName: "wifi.slash").font(.system(size: 10.5))
+                    Text("Not connected to a network").font(.system(size: 11))
+                }
+                .foregroundStyle(.secondary)
+            }
+
+            if details.isConnected {
+                DisclosureHeader(title: "More details", count: nil, isExpanded: $showDetails)
+                if showDetails {
+                    VStack(alignment: .leading, spacing: 5) {
+                        if let router = details.router {
+                            AddressRow(title: "Router", value: router)
+                        }
+                        if !details.dnsServers.isEmpty {
+                            AddressRow(title: "DNS", value: details.dnsServers.prefix(3).joined(separator: ", "),
+                                       copyValue: details.dnsServers.joined(separator: "\n"))
+                        }
+                        if details.localIPv4 != nil, let ipv6 = details.localIPv6 {
+                            AddressRow(title: "IPv6", value: ipv6)
+                        }
+                        ForEach(details.vpn, id: \.interface) { tunnel in
+                            AddressRow(title: "VPN", value: tunnel.address, note: tunnel.interface)
+                        }
+                        if let wifi = details.wifi {
+                            WiFiRows(wifi: wifi)
+                        }
+                    }
+                    .padding(.leading, 2)
+                }
+            }
+        }
+    }
+}
+
+/// Title, value (click to copy), optional note. A checkmark confirms the copy.
+private struct AddressRow: View {
+    let title: String
+    let value: String
+    var note: String? = nil
+    var copyValue: String? = nil
+    @State private var copied = false
+    @State private var isHovered = false
+
+    var body: some View {
+        Button {
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(copyValue ?? value, forType: .string)
+            copied = true
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { copied = false }
+        } label: {
+            HStack(spacing: 6) {
+                Text(title)
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 58, alignment: .leading)
+                Text(value)
+                    .font(.system(size: 11, weight: .medium))
+                    .monospacedDigit()
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                if let note {
+                    Text(note)
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 4)
+                Image(systemName: copied ? "checkmark" : "doc.on.doc")
+                    .font(.system(size: 9.5, weight: .medium))
+                    .foregroundStyle(copied ? AnyShapeStyle(Theme.good) : AnyShapeStyle(.secondary))
+                    .opacity(copied || isHovered ? 1 : 0)
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { isHovered = $0 }
+        .help(copied ? "Copied" : "Click to copy \(copyValue ?? value)")
+        .accessibilityLabel("\(title) \(value)")
+        .accessibilityHint("Copies the address")
+    }
+}
+
+private struct PublicIPRow: View {
+    @ObservedObject var lookup: PublicIPLookup
+
+    var body: some View {
+        switch (lookup.address, lookup.state) {
+        case (let address?, _):
+            HStack(spacing: 0) {
+                AddressRow(title: "Public IP", value: address, note: lookup.countryName)
+                RefreshButton(lookup: lookup)
+            }
+        case (nil, .disabled):
+            EmptyView()
+        case (nil, .loading), (nil, .idle):
+            statusRow("Looking up…", help: "Asking Cloudflare which address your connection appears from")
+        case (nil, .offline):
+            statusRow("Offline", help: "No internet connection")
+        case (nil, .failed(let message)):
+            HStack(spacing: 0) {
+                statusRow("Unavailable", help: message)
+                RefreshButton(lookup: lookup)
+            }
+        }
+    }
+
+    private func statusRow(_ text: String, help: String) -> some View {
+        HStack(spacing: 6) {
+            Text("Public IP")
+                .font(.system(size: 11))
+                .foregroundStyle(.secondary)
+                .frame(width: 58, alignment: .leading)
+            Text(text)
+                .font(.system(size: 11))
+                .foregroundStyle(.secondary)
+            Spacer(minLength: 4)
+        }
+        .help(help)
+    }
+}
+
+private struct RefreshButton: View {
+    @ObservedObject var lookup: PublicIPLookup
+
+    var body: some View {
+        Button { lookup.refresh() } label: {
+            Image(systemName: "arrow.clockwise")
+                .font(.system(size: 9.5, weight: .semibold))
+                .foregroundStyle(.secondary)
+                .rotationEffect(.degrees(lookup.state == .loading ? 180 : 0))
+                .frame(width: 18, height: 16)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(lookup.state == .loading)
+        .help(lookup.updatedAt.map { "Look up again (last checked \(Self.relative.localizedString(for: $0, relativeTo: Date())))" }
+              ?? "Look up again")
+    }
+
+    private static let relative: RelativeDateTimeFormatter = {
+        let f = RelativeDateTimeFormatter(); f.unitsStyle = .short; return f
+    }()
+}
+
+/// Signal, channel, and link rows for the Wi-Fi radio.
+private struct WiFiRows: View {
+    let wifi: WiFiDetails
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            detail("Signal", "\(Self.dBm(wifi.rssi)) · \(wifi.quality.rawValue)",
+                   help: "Signal \(Self.dBm(wifi.rssi)), noise \(Self.dBm(wifi.noise)) (signal-to-noise \(wifi.rssi - wifi.noise) dB)")
+            let channel = [wifi.channel.map { "Ch \($0)" }, wifi.band, wifi.widthMHz.map { "\($0) MHz" }]
+                .compactMap { $0 }.joined(separator: " · ")
+            if !channel.isEmpty { detail("Channel", channel) }
+            let link = [String(format: "%.0f Mbps", wifi.txRateMbps), wifi.generation, wifi.security]
+                .compactMap { $0 }.joined(separator: " · ")
+            detail("Link", link)
+        }
+    }
+
+    /// "−53 dBm", with a real minus sign.
+    private static func dBm(_ value: Int) -> String {
+        "\(value)".replacingOccurrences(of: "-", with: "\u{2212}") + " dBm"
+    }
+
+    private func detail(_ title: String, _ value: String, help: String? = nil) -> some View {
+        HStack(spacing: 6) {
+            Text(title)
+                .font(.system(size: 11))
+                .foregroundStyle(.secondary)
+                .frame(width: 58, alignment: .leading)
+            Text(value)
+                .font(.system(size: 11, weight: .medium))
+                .monospacedDigit()
+                .lineLimit(1)
+            Spacer(minLength: 4)
+        }
+        .help(help ?? "")
     }
 }
 

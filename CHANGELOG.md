@@ -9,9 +9,21 @@ Versioning follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+- **IP addresses and connection details** in the panel's Network tile: your local (LAN) IP and
+  the interface it's on, and your public IP with its country. Click any address to copy it.
+  "More details" adds the router, DNS servers, IPv6 (when the network provides a real one),
+  VPN tunnel addresses, and Wi-Fi signal (dBm and quality), channel, band, width, link speed,
+  Wi-Fi standard, and security. With a full-tunnel VPN, "Local IP" stays the LAN address and the
+  tunnel's is listed under VPN
+- The public IP comes from Cloudflare's trace endpoint, looked up when your network or VPN
+  changes and every 30 minutes; Preferences → Network turns it off. Everything else is read
+  locally, and Wi-Fi radio details only while the panel is open
+- A Privacy section in the README listing every outside request SysVitals makes
+
 ---
 
-## [1.2.1] — 2026-12-19
+## [1.2.1] — 2027-01-01
 
 ### Changed
 - **Fans at their lowest speed now read "Min · 2,413 rpm"** instead of a bare speed. On some
