@@ -54,34 +54,51 @@ PACKAGE_ONLY=false
 
 cd "$PROJECT_DIR"
 
+STAGING="$PROJECT_DIR/.build/staging"
+mkdir -p "$STAGING"
+
+# Builds one architecture and copies its binary to $STAGING/$APP_NAME-<arch>.
+#
+# Where SwiftPM puts the product depends on the toolchain: older ones use
+# .build/<arch>-apple-macosx/release, newer ones .build/out/Products/Release —
+# shared by every architecture, so each result is copied out before the next
+# build overwrites it. The path comes from `swift build --show-bin-path`
+# rather than being assumed: a guessed path can hold a stale binary from an
+# older toolchain and silently ship old code. A failed build stops the script.
+build_arch() {
+    local arch="$1" log="$STAGING/build-$1.log"
+    if ! swift build -c release --arch "$arch" >"$log" 2>&1; then
+        grep -E 'error:' "$log" >&2 || tail -20 "$log" >&2
+        err "Build failed for $arch (full log: $log)"
+    fi
+    grep -E '(warning:|Build complete)' "$log" || true
+
+    local built
+    built="$(swift build -c release --arch "$arch" --show-bin-path)/$APP_NAME"
+    [[ -f "$built" ]] || err "Built $arch, but no binary at $built"
+    lipo -archs "$built" | grep -qw "$arch" || err "$built is $(lipo -archs "$built"), expected $arch"
+    cp "$built" "$STAGING/$APP_NAME-$arch"
+}
+
 if $PACKAGE_ONLY; then
     # Releases are universal so the one download runs natively on both
     # Apple Silicon and Intel Macs: build each architecture, then merge.
     info "Building $APP_NAME (release, universal: arm64 + x86_64) ..."
-    for arch in arm64 x86_64; do
-        swift build -c release --arch "$arch" 2>&1 | grep -E '(error:|warning:|Build complete)' || true
-        [[ -f "$PROJECT_DIR/.build/$arch-apple-macosx/release/$APP_NAME" ]] || err "Build failed for $arch"
-    done
-    mkdir -p "$PROJECT_DIR/.build/universal"
-    BINARY="$PROJECT_DIR/.build/universal/$APP_NAME"
-    lipo -create -output "$BINARY" \
-        "$PROJECT_DIR/.build/arm64-apple-macosx/release/$APP_NAME" \
-        "$PROJECT_DIR/.build/x86_64-apple-macosx/release/$APP_NAME"
+    build_arch arm64
+    build_arch x86_64
+    BINARY="$STAGING/$APP_NAME"
+    lipo -create -output "$BINARY" "$STAGING/$APP_NAME-arm64" "$STAGING/$APP_NAME-x86_64"
     ok "Universal binary ($(lipo -archs "$BINARY")) -> $BINARY"
 else
     HOST_ARCH="$(uname -m)"
     case "$HOST_ARCH" in
-        arm64)   BUILD_ARCH="arm64" ;;
-        x86_64)  BUILD_ARCH="x86_64" ;;
-        *)       err "Unsupported architecture: $HOST_ARCH" ;;
+        arm64|x86_64) ;;
+        *) err "Unsupported architecture: $HOST_ARCH" ;;
     esac
 
-    info "Building $APP_NAME (release, $BUILD_ARCH) ..."
-    swift build -c release --arch "$BUILD_ARCH" 2>&1 | grep -E '(error:|warning:|Build complete)' || true
-    # The per-architecture directory, not .build/release: that symlink points
-    # at whichever architecture was built last (e.g. x86_64 after --release).
-    BINARY="$PROJECT_DIR/.build/$BUILD_ARCH-apple-macosx/release/$APP_NAME"
-    [[ -f "$BINARY" ]] || err "Build failed — binary not found at $BINARY"
+    info "Building $APP_NAME (release, $HOST_ARCH) ..."
+    build_arch "$HOST_ARCH"
+    BINARY="$STAGING/$APP_NAME-$HOST_ARCH"
     ok "Build complete -> $BINARY"
 fi
 
