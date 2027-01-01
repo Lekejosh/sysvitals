@@ -9,7 +9,13 @@ Versioning follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
----
+### Fixed
+- `./build.sh` could package a stale binary: newer Swift toolchains write builds to
+  `.build/out/Products/Release` (shared by every architecture), but the script assumed the older
+  per-architecture folders and only checked that a file existed there. The 1.2.1 download was
+  built from 1.2.0's code this way. The script now asks SwiftPM where the product is, copies each
+  architecture out before the next build, checks each binary's architecture, and stops when a
+  build fails instead of continuing with whatever binary was left behind
 
 ## [1.3.0] — 2027-01-01
 
