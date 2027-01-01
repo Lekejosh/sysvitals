@@ -9,6 +9,10 @@ Versioning follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+---
+
+## [1.3.0] — 2027-01-01
+
 ### Added
 - **IP addresses and connection details** in the panel's Network tile: your local (LAN) IP and
   the interface it's on, and your public IP with its country. Click any address to copy it.
